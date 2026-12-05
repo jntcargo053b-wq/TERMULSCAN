@@ -59,6 +59,36 @@ void main() {
       );
     });
 
+    test('camera preview burn preserves original source and dimensions', () async {
+      final source = File('${tempDir.path}/camera-raw.png');
+      final original = img.Image(width: 360, height: 640);
+      img.fill(original, color: img.ColorRgb8(170, 185, 195));
+      await source.writeAsBytes(img.encodePng(original));
+      final rawBytes = await source.readAsBytes();
+
+      final preview = File('${tempDir.path}/camera-preview.jpg');
+      await WatermarkService.burn(
+        sourcePath: source.path,
+        destPath: preview.path,
+        style: 'timemark',
+        position: 'bottomRight',
+        lines: const [
+          'WAKTU: 2026-12-06 08:30:00',
+          'GPS: -7.966620, 112.632630',
+          'AWB: TERMULSCAN-12345678901234567890',
+          'CUSTOM_TEXT: Bukti pengiriman',
+        ],
+      );
+
+      expect(await source.readAsBytes(), orderedEquals(rawBytes),
+          reason: 'Pratinjau tidak boleh menulis ulang foto mentah');
+      final rendered = img.decodeImage(await preview.readAsBytes());
+      expect(rendered, isNotNull);
+      expect(rendered!.width, original.width);
+      expect(rendered.height, original.height);
+      expect(await preview.length(), greaterThan(0));
+    });
+
     test('each selectable style produces a distinct visual render', () async {
       const styles = ['classic', 'timemark', 'compact', 'top', 'modern', 'minimal', 'badge', 'pod', 'editorial', 'technical', 'geo', 'split', 'ribbon'];
       final source = File('${tempDir.path}/source.png');
