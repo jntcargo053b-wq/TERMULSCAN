@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -207,7 +208,11 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
 
       HapticFeedback.mediumImpact();
       captureStage = 'menampilkan pratinjau foto';
-      final confirmed = await _showPreviewAndConfirm(xfile.path);
+      final confirmed = await _showPreviewAndConfirm(
+        xfile.path,
+        capturedAt: capturedAt,
+        coordinatesFuture: coordsFuture,
+      );
       if (!mounted) return;
       if (!confirmed) {
         _deleteTempFile(xfile.path);
@@ -604,13 +609,20 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
   // UI Helpers
   // ============================================================================
 
-  Future<bool> _showPreviewAndConfirm(String path) async {
+  Future<bool> _showPreviewAndConfirm(
+    String path, {
+    DateTime? capturedAt,
+    Future<({double? lat, double? lng, double? accuracy, int? ageMillis, String? provider, bool isFallback})>? coordinatesFuture,
+  }) async {
     final result = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         fullscreenDialog: true,
         builder: (_) => _PhotoPreviewScreen(
           imagePath: path,
           barcode: _barcode,
+          capturedAt: capturedAt,
+          coordinatesFuture: coordinatesFuture,
+          settings: _wmSettings,
         ),
       ),
     );
@@ -828,19 +840,111 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
   }
 }
 
-class _PhotoPreviewScreen extends StatelessWidget {
+class _PhotoPreviewScreen extends StatefulWidget {
   final String imagePath;
   final String? barcode;
+  final DateTime? capturedAt;
+  final Future<({double? lat, double? lng, double? accuracy, int? ageMillis, String? provider, bool isFallback})>? coordinatesFuture;
+  final WatermarkSettings settings;
 
   const _PhotoPreviewScreen({
     required this.imagePath,
+    required this.settings,
     this.barcode,
+    this.capturedAt,
+    this.coordinatesFuture,
   });
 
   @override
-  Widget build(BuildContext context) {
-    final hasBarcode = barcode != null && barcode!.isNotEmpty;
+  State<_PhotoPreviewScreen> createState() => _PhotoPreviewScreenState();
+}
 
+class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
+  String? _renderedPath;
+  bool _rendering = false;
+  String? _previewWarning;
+
+  @override
+  void initState() {
+    super.initState();
+    _prepareWatermarkPreview();
+  }
+
+  Future<void> _prepareWatermarkPreview() async {
+    if (widget.capturedAt == null) return;
+    setState(() => _rendering = true);
+    String? temporaryPath;
+    try {
+      final coords = await widget.coordinatesFuture;
+      if (!mounted) return;
+      final source = File(widget.imagePath);
+      if (!await source.exists()) return;
+      temporaryPath = '${widget.imagePath}.preview_wm_${DateTime.now().microsecondsSinceEpoch}.jpg';
+      final lines = <String>[
+        'WAKTU: ${DateFormat('yyyy-MM-dd HH:mm:ss').format(widget.capturedAt!)}',
+        if (coords?.lat != null && coords?.lng != null)
+          'GPS: ${coords!.lat!.toStringAsFixed(6)}, ${coords.lng!.toStringAsFixed(6)}',
+        // Alamat final dapat muncul setelah reverse geocoding saat penyimpanan.
+        if (coords?.lat == null || coords?.lng == null) 'ALAMAT: Lokasi tidak tersedia',
+        if (widget.barcode != null && widget.barcode!.isNotEmpty)
+          'AWB: ${widget.barcode}',
+        if (widget.settings.operatorName.trim().isNotEmpty)
+          'Operator: ${widget.settings.operatorName.trim()}',
+        if (widget.settings.watermarkStyle == 'timemark' &&
+            widget.settings.customText.trim().isNotEmpty)
+          'CUSTOM_TEXT: ${widget.settings.customText.trim()}',
+      ];
+      Uint8List? logoBytes;
+      if (widget.settings.hasLogo) {
+        final logo = File(widget.settings.logoPath!);
+        if (await logo.exists() && await logo.length() <= 512 * 1024) {
+          logoBytes = await logo.readAsBytes();
+        }
+      }
+      await WatermarkService.burn(
+        sourcePath: widget.imagePath,
+        destPath: temporaryPath,
+        lines: lines,
+        logoBytes: logoBytes,
+        style: widget.settings.watermarkStyle,
+        position: widget.settings.watermarkPosition,
+      );
+      if (!mounted) return;
+      setState(() => _renderedPath = temporaryPath);
+      temporaryPath = null;
+    } catch (error) {
+      debugPrint('Preview watermark gagal: $error');
+      if (mounted) {
+        setState(() => _previewWarning = 'Pratinjau watermark tidak tersedia. Foto asli tetap aman.');
+      }
+    } finally {
+      if (temporaryPath != null) {
+        try {
+          await File(temporaryPath).delete();
+        } catch (_) {}
+      }
+      if (mounted) setState(() => _rendering = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    final path = _renderedPath;
+    if (path != null) {
+      // File preview bukan file sumber; aman dihapus setelah widget ditutup.
+      FileImage(File(path)).evict().then((_) async {
+        try {
+          final file = File(path);
+          if (await file.exists()) await file.delete();
+        } catch (_) {}
+      });
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasBarcode = widget.barcode != null && widget.barcode!.isNotEmpty;
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
@@ -856,7 +960,8 @@ class _PhotoPreviewScreen extends StatelessWidget {
                 maxScale: 4,
                 child: Center(
                   child: Image.file(
-                    File(imagePath),
+                    File(_renderedPath ?? widget.imagePath),
+                    key: ValueKey(_renderedPath ?? widget.imagePath),
                     fit: BoxFit.contain,
                     errorBuilder: (_, __, ___) => const Icon(
                       Icons.broken_image_outlined,
@@ -867,11 +972,30 @@ class _PhotoPreviewScreen extends StatelessWidget {
                 ),
               ),
             ),
+            if (_rendering)
+              const Padding(
+                padding: EdgeInsets.all(8),
+                child: Text('Menyiapkan preview watermark…',
+                    style: TextStyle(color: Colors.white70)),
+              ),
+            if (_renderedPath != null)
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                child: Text('Pratinjau: alamat lengkap ditambahkan saat menyimpan',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white70)),
+              ),
+            if (_previewWarning != null)
+              Padding(
+                padding: const EdgeInsets.all(8),
+                child: Text(_previewWarning!,
+                    style: const TextStyle(color: Colors.orangeAccent)),
+              ),
             if (hasBarcode)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                 child: Text(
-                  'Barcode: $barcode',
+                  'Barcode: ${widget.barcode}',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
