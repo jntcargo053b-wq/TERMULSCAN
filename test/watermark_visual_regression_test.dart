@@ -198,6 +198,39 @@ void main() {
       }
     });
 
+    test('distinct templates render long AWB and address on narrow portraits', () async {
+      const styles = ['pod', 'editorial', 'technical', 'geo', 'split', 'ribbon'];
+      final source = File('${tempDir.path}/long-metadata-source.png');
+      final original = img.Image(width: 480, height: 800);
+      img.fill(original, color: img.ColorRgb8(180, 180, 180));
+      await source.writeAsBytes(img.encodePng(original));
+      final sourceBytes = await source.readAsBytes();
+
+      for (final style in styles) {
+        final destination = File('${tempDir.path}/long-metadata-$style.png');
+        await WatermarkService.burn(
+          sourcePath: source.path,
+          destPath: destination.path,
+          style: style,
+          position: 'bottomRight',
+          lines: const [
+            'WAKTU: 2026-12-06 08:30:00',
+            'AWB: TERMULSCAN-123456789012345678901234567890',
+            'GPS: -7.966620, 112.632630',
+            'ALAMAT: Jalan Contoh Nomor 123, Kelurahan Lowokwaru, Kecamatan Lowokwaru, Kota Malang, Jawa Timur, Indonesia',
+            'Operator: Kurir Pengiriman',
+          ],
+        );
+        final output = img.decodeImage(await destination.readAsBytes());
+        expect(output, isNotNull, reason: 'Gagal render $style');
+        expect(output!.width, original.width, reason: '$style mengubah lebar');
+        expect(output.height, original.height, reason: '$style mengubah tinggi');
+        expect(await destination.length(), greaterThan(0));
+      }
+      expect(await source.readAsBytes(), orderedEquals(sourceBytes),
+          reason: 'Render template tidak boleh mengubah foto mentah');
+    });
+
     test('new templates preserve portrait, landscape and square photo proportions', () async {
       const styles = ['pod', 'editorial', 'technical', 'geo', 'split', 'ribbon'];
       const dimensions = [
