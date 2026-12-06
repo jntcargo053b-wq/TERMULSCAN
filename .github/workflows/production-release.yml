@@ -143,6 +143,7 @@ jobs:
         env:
           TERMULSCAN_KEYSTORE_PASSWORD: ${{ secrets.TERMULSCAN_KEYSTORE_PASSWORD }}
           TERMULSCAN_KEY_ALIAS: ${{ secrets.TERMULSCAN_KEY_ALIAS }}
+          INSTALLED_CERT_SHA256: ${{ inputs.installed_cert_sha256 }}
         shell: bash
         run: |
           set -euo pipefail
@@ -171,7 +172,7 @@ jobs:
             echo "::error::Refusing to publish an APK signed with the testing keystore"
             exit 1
           fi
-          EXPECTED_INSTALLED_SHA256="$(printf '%s' "${{ inputs.installed_cert_sha256 }}" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
+          EXPECTED_INSTALLED_SHA256="$(printf '%s' "$INSTALLED_CERT_SHA256" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
           if ! [[ "$EXPECTED_INSTALLED_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
             echo "::error::Installed APK certificate fingerprint must be 64 hexadecimal characters"
             exit 1
