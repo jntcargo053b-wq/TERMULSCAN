@@ -66,9 +66,6 @@ jobs:
           printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/termulscan-signing/release.keystore"
           test -s "$RUNNER_TEMP/termulscan-signing/release.keystore"
           echo "TERMULSCAN_KEYSTORE_PATH=$RUNNER_TEMP/termulscan-signing/release.keystore" >> "$GITHUB_ENV"
-          echo "TERMULSCAN_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-          echo "TERMULSCAN_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
-          echo "TERMULSCAN_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
 
       - name: Write local.properties
         shell: bash
@@ -114,6 +111,9 @@ jobs:
       - name: Build signed release APK
         env:
           VERSION_CODE: ${{ inputs.version_code }}
+          TERMULSCAN_KEYSTORE_PASSWORD: ${{ secrets.TERMULSCAN_KEYSTORE_PASSWORD }}
+          TERMULSCAN_KEY_ALIAS: ${{ secrets.TERMULSCAN_KEY_ALIAS }}
+          TERMULSCAN_KEY_PASSWORD: ${{ secrets.TERMULSCAN_KEY_PASSWORD }}
         run: flutter build apk --release --build-number="$VERSION_CODE"
 
       - name: Verify APK identity and version
@@ -140,6 +140,9 @@ jobs:
           echo "Verified APK package and versionCode."
 
       - name: Verify APK signature
+        env:
+          TERMULSCAN_KEYSTORE_PASSWORD: ${{ secrets.TERMULSCAN_KEYSTORE_PASSWORD }}
+          TERMULSCAN_KEY_ALIAS: ${{ secrets.TERMULSCAN_KEY_ALIAS }}
         shell: bash
         run: |
           set -euo pipefail
