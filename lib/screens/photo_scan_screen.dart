@@ -352,14 +352,24 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
         }
       }
 
-      final confirmed = await _showPreviewAndConfirm(xfile.path);
+      // Pakai satu timestamp impor untuk preview dan watermark tersimpan.
+      final importedAt = DateTime.now();
+      final confirmed = await _showPreviewAndConfirm(
+        xfile.path,
+        capturedAt: importedAt,
+        isGallery: true,
+      );
       if (!mounted) return;
       if (!confirmed) {
         _deleteTempFile(xfile.path);
         return;
       }
 
-      final entry = await _savePhotoWithCaptureLocation(xfile.path, isGallery: true);
+      final entry = await _savePhotoWithCaptureLocation(
+        xfile.path,
+        isGallery: true,
+        capturedAt: importedAt,
+      );
       _finishSavingPhoto(entry);
     } catch (e) {
       if (mounted) _showError('Gagal memilih foto: $e');
@@ -611,6 +621,7 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
   Future<bool> _showPreviewAndConfirm(
     String path, {
     DateTime? capturedAt,
+    bool isGallery = false,
     Future<({double? lat, double? lng, double? accuracy, int? ageMillis, String? provider, bool isFallback})>? coordinatesFuture,
   }) async {
     final result = await Navigator.of(context).push<bool>(
@@ -620,6 +631,7 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
           imagePath: path,
           barcode: _barcode,
           capturedAt: capturedAt,
+          isGallery: isGallery,
           coordinatesFuture: coordinatesFuture,
           settings: _wmSettings,
         ),
@@ -843,6 +855,7 @@ class _PhotoPreviewScreen extends StatefulWidget {
   final String imagePath;
   final String? barcode;
   final DateTime? capturedAt;
+  final bool isGallery;
   final Future<({double? lat, double? lng, double? accuracy, int? ageMillis, String? provider, bool isFallback})>? coordinatesFuture;
   final WatermarkSettings settings;
 
@@ -851,6 +864,7 @@ class _PhotoPreviewScreen extends StatefulWidget {
     required this.settings,
     this.barcode,
     this.capturedAt,
+    this.isGallery = false,
     this.coordinatesFuture,
   });
 
@@ -880,11 +894,13 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
       if (!await source.exists()) return;
       temporaryPath = '${widget.imagePath}.preview_wm_${DateTime.now().microsecondsSinceEpoch}.jpg';
       final lines = <String>[
-        'WAKTU: ${DateFormat('yyyy-MM-dd HH:mm:ss').format(widget.capturedAt!)}',
+        '${widget.isGallery ? 'WAKTU IMPOR' : 'WAKTU'}: ${DateFormat('yyyy-MM-dd HH:mm:ss').format(widget.capturedAt!)}',
+        if (widget.isGallery) 'SUMBER: FOTO GALERI',
         if (coords?.lat != null && coords?.lng != null)
           'GPS: ${coords!.lat!.toStringAsFixed(6)}, ${coords.lng!.toStringAsFixed(6)}',
         // Alamat final dapat muncul setelah reverse geocoding saat penyimpanan.
-        if (coords?.lat == null || coords?.lng == null) 'ALAMAT: Lokasi tidak tersedia',
+        if (!widget.isGallery && (coords?.lat == null || coords?.lng == null))
+          'ALAMAT: Lokasi tidak tersedia',
         if (widget.barcode != null && widget.barcode!.isNotEmpty)
           'AWB: ${widget.barcode}',
         if (widget.settings.operatorName.trim().isNotEmpty)
@@ -980,7 +996,9 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
             if (_renderedPath != null)
               const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                child: Text('Pratinjau: alamat lengkap ditambahkan saat menyimpan',
+                child: Text(widget.isGallery
+                ? 'Pratinjau impor: foto galeri tidak memakai GPS perangkat'
+                : 'Pratinjau: alamat lengkap ditambahkan saat menyimpan',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: Colors.white70)),
               ),
