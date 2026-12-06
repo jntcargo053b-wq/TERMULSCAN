@@ -976,7 +976,9 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
   @override
   Widget build(BuildContext context) {
     final hasBarcode = widget.barcode != null && widget.barcode!.isNotEmpty;
-    return Scaffold(
+    return PopScope(
+      canPop: !_rendering,
+      child: Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
         backgroundColor: Colors.black,
@@ -1063,6 +1065,7 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
             ),
           ],
         ),
+      ),
       ),
     );
   }
