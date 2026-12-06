@@ -1,0 +1,122 @@
+name: TERMULSCAN Production Signed Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: termulscan-production-release
+  cancel-in-progress: false
+
+jobs:
+  signed-release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      KEYSTORE_B64: ${{ secrets.TERMULSCAN_KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.TERMULSCAN_KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.TERMULSCAN_KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.TERMULSCAN_KEY_PASSWORD }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate production signing secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in KEYSTORE_B64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing required production signing secret: $name"
+              exit 1
+            fi
+          done
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.38.0'
+          channel: stable
+          cache: true
+
+      - name: Prepare production keystore
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/termulscan-signing"
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/termulscan-signing/release.keystore"
+          test -s "$RUNNER_TEMP/termulscan-signing/release.keystore"
+          echo "TERMULSCAN_KEYSTORE_PATH=$RUNNER_TEMP/termulscan-signing/release.keystore" >> "$GITHUB_ENV"
+          echo "TERMULSCAN_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "TERMULSCAN_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "TERMULSCAN_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+
+      - name: Write local.properties
+        shell: bash
+        run: |
+          FLUTTER_SDK="$(dirname "$(dirname "$(which flutter)")")"
+          echo "flutter.sdk=$FLUTTER_SDK" > android/local.properties
+          echo "sdk.dir=$ANDROID_SDK_ROOT" >> android/local.properties
+
+      - name: Dependencies
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Test
+        run: flutter test
+
+      - name: Install Android NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          NDK_VERSION="28.2.13676358"
+          for attempt in 1 2 3; do
+            if yes | "$SDKMANAGER" --install "ndk;$NDK_VERSION" || true; then
+              if [ -f "$ANDROID_SDK_ROOT/ndk/$NDK_VERSION/source.properties" ]; then exit 0; fi
+            fi
+            sleep 10
+          done
+          exit 1
+
+      - name: Build signed release APK
+        run: flutter build apk --release
+
+      - name: Verify APK signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          test -s "$APK"
+          APKSIGNER="$(find "$ANDROID_SDK_ROOT/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
+          test -n "$APKSIGNER"
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
+          keytool -list -keystore "$TERMULSCAN_KEYSTORE_PATH" -alias "$TERMULSCAN_KEY_ALIAS" -storepass "$TERMULSCAN_KEYSTORE_PASSWORD" -v | grep 'SHA256:'
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="termulscan-production-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" build/app/outputs/flutter-apk/app-release.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "TERMULSCAN Production ${GITHUB_RUN_NUMBER}" \
+            --notes "Production-signed APK from commit ${GITHUB_SHA}. Verify certificate continuity with installed app before upgrading."
+      - name: Remove signing material
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/termulscan-signing"
