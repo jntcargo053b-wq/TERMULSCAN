@@ -921,7 +921,13 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
             'GPS belum tersedia pada pratinjau. Lokasi pada foto tersimpan dapat lebih lengkap.');
       }
       final source = File(widget.imagePath);
-      if (!await source.exists()) return;
+      if (!await source.exists()) {
+        if (mounted) {
+          setState(() => _previewWarning =
+              'File foto belum tersedia. Coba lagi preview atau ambil ulang foto.');
+        }
+        return;
+      }
       temporaryPath = '${widget.imagePath}.preview_wm_${DateTime.now().microsecondsSinceEpoch}.jpg';
       final lines = <String>[
         '${widget.isGallery ? 'WAKTU IMPOR' : 'WAKTU'}: ${DateFormat('yyyy-MM-dd HH:mm:ss').format(widget.capturedAt!)}',
