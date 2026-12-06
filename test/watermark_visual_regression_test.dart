@@ -59,6 +59,33 @@ void main() {
       );
     });
 
+    test('preview watermark works without a GPS fix', () async {
+      final source = File('${tempDir.path}/preview-no-gps.png');
+      final original = img.Image(width: 360, height: 640);
+      img.fill(original, color: img.ColorRgb8(174, 192, 176));
+      await source.writeAsBytes(img.encodePng(original));
+      final before = await source.readAsBytes();
+      final preview = File('${tempDir.path}/preview-no-gps.jpg');
+
+      await WatermarkService.burn(
+        sourcePath: source.path,
+        destPath: preview.path,
+        style: 'timemark',
+        position: 'bottomRight',
+        lines: const [
+          'WAKTU: 2026-12-06 08:30:00',
+          'ALAMAT: Lokasi tidak tersedia',
+          'AWB: TERMULSCAN-1234567890',
+        ],
+      );
+
+      final rendered = img.decodeImage(await preview.readAsBytes());
+      expect(rendered, isNotNull);
+      expect(rendered!.width, original.width);
+      expect(rendered.height, original.height);
+      expect(await source.readAsBytes(), orderedEquals(before));
+    });
+
     test('camera preview burn preserves original source and dimensions', () async {
       final source = File('${tempDir.path}/camera-raw.png');
       final original = img.Image(width: 360, height: 640);
