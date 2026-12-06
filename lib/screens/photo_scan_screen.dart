@@ -157,6 +157,7 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
     if (mounted) setState(() => _isSaving = true);
 
     var captureStage = 'memeriksa izin lokasi';
+    String? cameraTempPath;
     try {
       if (!_locationGranted) {
         await _checkLocationPermission();
@@ -198,6 +199,7 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
         preferredCameraDevice: CameraDevice.rear,
       );
       if (xfile == null) return;
+      cameraTempPath = xfile.path;
 
       // Catat waktu sedekat mungkin dengan saat kamera mengembalikan foto.
       // GPS dimulai paralel dengan pratinjau agar tidak menambah waktu tunggu
@@ -213,10 +215,7 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
         coordinatesFuture: coordsFuture,
       );
       if (!mounted) return;
-      if (!confirmed) {
-        _deleteTempFile(xfile.path);
-        return;
-      }
+      if (!confirmed) return;
 
       captureStage = 'menyalin foto, menyimpan riwayat, GPS, dan watermark';
       final entry = await _savePhotoWithCaptureLocation(
@@ -226,14 +225,14 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
         captureCoordsFuture: coordsFuture,
         onStageChanged: (stage) => captureStage = stage,
       );
-      // Foto dan raw recovery copy sudah aman di penyimpanan aplikasi.
-      // Hapus hanya file sementara dari ImagePicker kamera.
-      _deleteTempFile(xfile.path);
       _finishSavingPhoto(entry);
     } catch (e, st) {
       debugPrint('Capture gagal pada tahap "$captureStage": $e\\n$st');
       if (mounted) _showError('Gagal ambil foto saat $captureStage: $e');
     } finally {
+      // File picker tidak lagi diperlukan setelah salinan aplikasi dibuat.
+      // Berlaku juga saat preview dibatalkan atau penyimpanan gagal.
+      if (cameraTempPath != null) _deleteTempFile(cameraTempPath);
       if (mounted) setState(() => _isSaving = false);
     }
   }
