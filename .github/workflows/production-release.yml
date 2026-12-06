@@ -112,6 +112,29 @@ jobs:
           VERSION_CODE: ${{ inputs.version_code }}
         run: flutter build apk --release --build-number="$VERSION_CODE"
 
+      - name: Verify APK identity and version
+        shell: bash
+        env:
+          EXPECTED_VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          test -s "$APK"
+          AAPT="$(find "$ANDROID_SDK_ROOT/build-tools" -type f -name aapt -print | sort -V | tail -n 1)"
+          test -n "$AAPT"
+          BADGING="$("$AAPT" dump badging "$APK")"
+          PACKAGE_LINE="$(printf '%s\n' "$BADGING" | grep '^package: ' | head -n 1)"
+          EXPECTED_PACKAGE="com.termulscan.app"
+          if [[ "$PACKAGE_LINE" != *"name='$EXPECTED_PACKAGE'"* ]]; then
+            echo "::error::APK applicationId does not match $EXPECTED_PACKAGE"
+            exit 1
+          fi
+          if [[ "$PACKAGE_LINE" != *"versionCode='$EXPECTED_VERSION_CODE'"* ]]; then
+            echo "::error::APK versionCode differs from the requested version"
+            exit 1
+          fi
+          echo "Verified APK package and versionCode."
+
       - name: Verify APK signature
         shell: bash
         run: |
