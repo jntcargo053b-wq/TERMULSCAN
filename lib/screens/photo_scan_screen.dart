@@ -994,8 +994,8 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
                     style: TextStyle(color: Colors.white70)),
               ),
             if (_renderedPath != null)
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                 child: Text(widget.isGallery
                 ? 'Pratinjau impor: foto galeri tidak memakai GPS perangkat'
                 : 'Pratinjau: alamat lengkap ditambahkan saat menyimpan',
