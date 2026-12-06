@@ -888,7 +888,19 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
     setState(() => _rendering = true);
     String? temporaryPath;
     try {
-      final coords = await widget.coordinatesFuture;
+      // Jangan biarkan GPS yang lambat menahan pratinjau tanpa batas.
+      // Future asli tetap dipakai oleh proses simpan agar lokasi tidak hilang.
+      final coords = await widget.coordinatesFuture?.timeout(
+        const Duration(seconds: 3),
+        onTimeout: () => (
+          lat: null,
+          lng: null,
+          accuracy: null,
+          ageMillis: null,
+          provider: null,
+          isFallback: false,
+        ),
+      );
       if (!mounted) return;
       final source = File(widget.imagePath);
       if (!await source.exists()) return;
