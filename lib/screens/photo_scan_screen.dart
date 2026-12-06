@@ -400,9 +400,33 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
       await _storage.savePhotoRawCopy(sourcePath, savedPath);
 
       onStageChanged?.call('mengambil koordinat GPS');
+      // GPS adalah metadata opsional: kegagalan provider tidak boleh
+      // menggagalkan foto yang sudah disalin ke penyimpanan aplikasi.
       final captureCoords = isGallery
           ? null
-          : await (captureCoordsFuture ?? _loc.getCoordinatesOnly());
+          : await (captureCoordsFuture ?? _loc.getCoordinatesOnly())
+              .timeout(
+                const Duration(seconds: 12),
+                onTimeout: () => (
+                  lat: null,
+                  lng: null,
+                  accuracy: null,
+                  ageMillis: null,
+                  provider: null,
+                  isFallback: false,
+                ),
+              )
+              .catchError((Object error) {
+                debugPrint('GPS simpan foto gagal: $error');
+                return (
+                  lat: null,
+                  lng: null,
+                  accuracy: null,
+                  ageMillis: null,
+                  provider: null,
+                  isFallback: false,
+                );
+              });
 
       // Persist the history entry and recovery task BEFORE burning the
       // watermark. If Android kills the process during image processing, the
