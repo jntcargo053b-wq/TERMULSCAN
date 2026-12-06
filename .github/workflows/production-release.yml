@@ -2,6 +2,11 @@ name: TERMULSCAN Production Signed Release
 
 on:
   workflow_dispatch:
+    inputs:
+      version_code:
+        description: 'Android versionCode (must exceed installed APK versionCode)'
+        required: true
+        type: number
 
 permissions:
   contents: write
@@ -91,8 +96,21 @@ jobs:
           done
           exit 1
 
+      - name: Validate versionCode
+        shell: bash
+        env:
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]] || [ "$VERSION_CODE" -gt 2100000000 ]; then
+            echo "::error::versionCode must be a positive integer no greater than 2100000000"
+            exit 1
+          fi
+
       - name: Build signed release APK
-        run: flutter build apk --release
+        env:
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: flutter build apk --release --build-number="$VERSION_CODE"
 
       - name: Verify APK signature
         shell: bash
