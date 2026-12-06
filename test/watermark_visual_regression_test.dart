@@ -59,6 +59,42 @@ void main() {
       );
     });
 
+    test('gallery import preview renders without device GPS metadata', () async {
+      final source = File('${tempDir.path}/gallery-source.png');
+      final original = img.Image(width: 480, height: 640);
+      img.fill(original, color: img.ColorRgb8(174, 192, 176));
+      await source.writeAsBytes(img.encodePng(original));
+      final originalBytes = await source.readAsBytes();
+      final preview = File('${tempDir.path}/gallery-preview.jpg');
+      final saved = File('${tempDir.path}/gallery-saved.jpg');
+      const importLines = [
+        'WAKTU IMPOR: 2026-12-06 10:22:00',
+        'SUMBER: FOTO GALERI',
+        'AWB: TERMULSCAN-123456789',
+        'Operator: Kurir Pengiriman',
+      ];
+
+      for (final destination in [preview, saved]) {
+        await WatermarkService.burn(
+          sourcePath: source.path,
+          destPath: destination.path,
+          style: 'timemark',
+          position: 'bottomRight',
+          lines: importLines,
+        );
+      }
+
+      final previewBytes = await preview.readAsBytes();
+      final savedBytes = await saved.readAsBytes();
+      expect(previewBytes, orderedEquals(savedBytes),
+          reason: 'Preview dan hasil impor harus identik untuk metadata sama');
+      final output = img.decodeImage(previewBytes);
+      expect(output, isNotNull);
+      expect(output!.width, original.width);
+      expect(output.height, original.height);
+      expect(await source.readAsBytes(), orderedEquals(originalBytes));
+    });
+
     test('preview watermark works without a GPS fix', () async {
       final source = File('${tempDir.path}/preview-no-gps.png');
       final original = img.Image(width: 360, height: 640);
