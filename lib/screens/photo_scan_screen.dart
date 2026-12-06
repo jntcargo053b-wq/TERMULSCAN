@@ -885,7 +885,10 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
 
   Future<void> _prepareWatermarkPreview() async {
     if (widget.capturedAt == null) return;
-    setState(() => _rendering = true);
+    setState(() {
+      _rendering = true;
+      _previewWarning = null;
+    });
     String? temporaryPath;
     try {
       // Jangan biarkan GPS yang lambat menahan pratinjau tanpa batas.
@@ -1035,6 +1038,12 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
                 padding: const EdgeInsets.all(8),
                 child: Text(_previewWarning!,
                     style: const TextStyle(color: Colors.orangeAccent)),
+              ),
+            if (!_rendering && _renderedPath == null && widget.capturedAt != null)
+              TextButton.icon(
+                onPressed: _prepareWatermarkPreview,
+                icon: const Icon(Icons.refresh),
+                label: const Text('COBA LAGI PREVIEW'),
               ),
             if (hasBarcode)
               Padding(
