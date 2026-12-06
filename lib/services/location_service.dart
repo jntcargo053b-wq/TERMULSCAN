@@ -173,8 +173,11 @@ class LocationService {
 
   Future<String?> _doReverseGeocode(double lat, double lng, {double? accuracy}) async {
     try {
-      final isCoarse = accuracy != null && accuracy >= 20;
-      final zoom = isCoarse ? 14 : 18;
+      // Akurasi adalah metadata kualitas fix, bukan alasan untuk menggeser
+      // tingkat detail reverse geocode dari titik koordinat yang sama.
+      // Nominatim tetap boleh mengembalikan alamat administratif jika jalan
+      // tidak tersedia pada koordinat tersebut.
+      const zoom = 18;
       final uri = Uri.parse(
         'https://nominatim.openstreetmap.org/reverse'
         '?lat=$lat&lon=$lng&format=json&addressdetails=1&zoom=$zoom',
@@ -190,24 +193,14 @@ class LocationService {
       final parts = <String>[];
       final city = addr['city'] ?? addr['town'] ?? addr['regency'] ?? addr['county'];
       final state = addr['state'];
-      if (isCoarse) {
-        final district = addr['suburb'] ??
-            addr['city_district'] ??
-            addr['district'] ??
-            addr['subdistrict'] ??
-            addr['village'] ??
-            addr['neighbourhood'];
-        if (district != null) parts.add(district);
-        if (city != null) parts.add(city);
-        if (state != null) parts.add(state);
-      } else {
-        final road = addr['road'] ?? addr['pedestrian'] ?? addr['path'];
-        final village = addr['village'] ?? addr['suburb'] ?? addr['neighbourhood'];
-        if (road != null) parts.add(road);
-        if (village != null) parts.add(village);
-        if (city != null) parts.add(city);
-        if (state != null) parts.add(state);
-      }
+      final road = addr['road'] ?? addr['pedestrian'] ?? addr['path'];
+      final village = addr['village'] ?? addr['suburb'] ??
+          addr['neighbourhood'] ?? addr['city_district'] ??
+          addr['district'] ?? addr['subdistrict'];
+      if (road != null) parts.add(road);
+      if (village != null) parts.add(village);
+      if (city != null) parts.add(city);
+      if (state != null) parts.add(state);
       return parts.isNotEmpty ? parts.join(', ') : data['display_name'];
     } catch (e) {
       return null;

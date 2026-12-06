@@ -129,9 +129,17 @@ class PhotoTaskRecoveryService {
 
     final isGalleryImport = task['allowFreshLocation'] == false;
     if (allowFreshLocation && !isGalleryImport && (lat == null || lng == null)) {
-      final coords = await _location.getCoordinatesOnly();
-      lat = coords.lat;
-      lng = coords.lng;
+      // GPS opsional tidak boleh menahan antrean pemulihan foto lain.
+      // Recovery startup tetap tidak mengambil lokasi perangkat baru.
+      try {
+        final coords = await _location
+            .getCoordinatesOnly()
+            .timeout(const Duration(seconds: 12));
+        lat = coords.lat;
+        lng = coords.lng;
+      } catch (e) {
+        debugPrint('GPS pemulihan foto $entryId tidak tersedia: $e');
+      }
       if (lat != null && lng != null) {
         await _storage.enqueuePhotoTask(entryId, latitude: lat, longitude: lng);
       }

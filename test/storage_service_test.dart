@@ -104,6 +104,37 @@ void main() {
       expect(savedTasks.any((item) => item['entryId'] == entryId), isTrue);
     });
 
+    test('photo without GPS remains persisted with a recoverable task', () async {
+      const entryId = 'storage-test-photo-without-gps';
+      final entry = ScanEntry(
+        id: entryId,
+        type: ScanType.photo,
+        value: '/photos/photo_no_gps.jpg',
+        imagePath: '/photos/photo_no_gps.jpg',
+        timestamp: DateTime(2026, 12, 6, 15),
+      );
+
+      await storage.addPhotoEntryWithTask(
+        entry,
+        latitude: null,
+        longitude: null,
+        allowFreshLocation: true,
+      );
+
+      final persistedEntry = await storage.getEntry(entryId);
+      expect(persistedEntry, isNotNull);
+      expect(persistedEntry!.latitude, isNull);
+      expect(persistedEntry.longitude, isNull);
+      expect(storage.pendingPhotoTaskIds, contains(entryId));
+
+      await storage.markPhotoTaskWatermarkCompleted(entryId);
+      final task = await _readPersistedTask(entryId);
+      expect(task['watermarkCompleted'], isTrue);
+      expect(task['addressResolved'], isNot(true));
+      expect(storage.pendingPhotoTaskIds, contains(entryId),
+          reason: 'Tidak boleh menghapus tugas pemulihan hanya karena GPS kosong');
+    });
+
     test('manual retry resets paused counters but preserves capture coordinates and progress', () async {
       const entryId = 'storage-test-manual-retry';
       await storage.enqueuePhotoTask(

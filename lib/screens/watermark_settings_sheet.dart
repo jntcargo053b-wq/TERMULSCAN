@@ -344,7 +344,8 @@ class _WatermarkSettingsSheetState extends State<WatermarkSettingsSheet> {
           'ALAMAT: Jl. Contoh Gudang, Malang',
           'AWB: 8991234567890',
           if (operator.isNotEmpty) 'Operator: $operator',
-          if (customText.isNotEmpty) 'CUSTOM_TEXT: $customText',
+          if (_selectedStyle == 'timemark' && customText.isNotEmpty)
+            'CUSTOM_TEXT: $customText',
         ],
         logoBytes: logoBytes,
         style: _selectedStyle,

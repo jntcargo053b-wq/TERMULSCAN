@@ -59,6 +59,99 @@ void main() {
       );
     });
 
+    test('gallery import preview renders without device GPS metadata', () async {
+      final source = File('${tempDir.path}/gallery-source.png');
+      final original = img.Image(width: 480, height: 640);
+      img.fill(original, color: img.ColorRgb8(174, 192, 176));
+      await source.writeAsBytes(img.encodePng(original));
+      final originalBytes = await source.readAsBytes();
+      final preview = File('${tempDir.path}/gallery-preview.jpg');
+      final saved = File('${tempDir.path}/gallery-saved.jpg');
+      const importLines = [
+        'WAKTU IMPOR: 2026-12-06 10:22:00',
+        'SUMBER: FOTO GALERI',
+        'AWB: TERMULSCAN-123456789',
+        'Operator: Kurir Pengiriman',
+      ];
+
+      for (final destination in [preview, saved]) {
+        await WatermarkService.burn(
+          sourcePath: source.path,
+          destPath: destination.path,
+          style: 'timemark',
+          position: 'bottomRight',
+          lines: importLines,
+        );
+      }
+
+      final previewBytes = await preview.readAsBytes();
+      final savedBytes = await saved.readAsBytes();
+      expect(previewBytes, orderedEquals(savedBytes),
+          reason: 'Preview dan hasil impor harus identik untuk metadata sama');
+      final output = img.decodeImage(previewBytes);
+      expect(output, isNotNull);
+      expect(output!.width, original.width);
+      expect(output.height, original.height);
+      expect(await source.readAsBytes(), orderedEquals(originalBytes));
+    });
+
+    test('preview watermark works without a GPS fix', () async {
+      final source = File('${tempDir.path}/preview-no-gps.png');
+      final original = img.Image(width: 360, height: 640);
+      img.fill(original, color: img.ColorRgb8(174, 192, 176));
+      await source.writeAsBytes(img.encodePng(original));
+      final before = await source.readAsBytes();
+      final preview = File('${tempDir.path}/preview-no-gps.jpg');
+
+      await WatermarkService.burn(
+        sourcePath: source.path,
+        destPath: preview.path,
+        style: 'timemark',
+        position: 'bottomRight',
+        lines: const [
+          'WAKTU: 2026-12-06 08:30:00',
+          'ALAMAT: Lokasi tidak tersedia',
+          'AWB: TERMULSCAN-1234567890',
+        ],
+      );
+
+      final rendered = img.decodeImage(await preview.readAsBytes());
+      expect(rendered, isNotNull);
+      expect(rendered!.width, original.width);
+      expect(rendered.height, original.height);
+      expect(await source.readAsBytes(), orderedEquals(before));
+    });
+
+    test('camera preview burn preserves original source and dimensions', () async {
+      final source = File('${tempDir.path}/camera-raw.png');
+      final original = img.Image(width: 360, height: 640);
+      img.fill(original, color: img.ColorRgb8(170, 185, 195));
+      await source.writeAsBytes(img.encodePng(original));
+      final rawBytes = await source.readAsBytes();
+
+      final preview = File('${tempDir.path}/camera-preview.jpg');
+      await WatermarkService.burn(
+        sourcePath: source.path,
+        destPath: preview.path,
+        style: 'timemark',
+        position: 'bottomRight',
+        lines: const [
+          'WAKTU: 2026-12-06 08:30:00',
+          'GPS: -7.966620, 112.632630',
+          'AWB: TERMULSCAN-12345678901234567890',
+          'CUSTOM_TEXT: Bukti pengiriman',
+        ],
+      );
+
+      expect(await source.readAsBytes(), orderedEquals(rawBytes),
+          reason: 'Pratinjau tidak boleh menulis ulang foto mentah');
+      final rendered = img.decodeImage(await preview.readAsBytes());
+      expect(rendered, isNotNull);
+      expect(rendered!.width, original.width);
+      expect(rendered.height, original.height);
+      expect(await preview.length(), greaterThan(0));
+    });
+
     test('each selectable style produces a distinct visual render', () async {
       const styles = ['classic', 'timemark', 'compact', 'top', 'modern', 'minimal', 'badge', 'pod', 'editorial', 'technical', 'geo', 'split', 'ribbon'];
       final source = File('${tempDir.path}/source.png');
@@ -166,6 +259,39 @@ void main() {
           reason: 'Watermark $style terlalu melebar: $changedWidth px',
         );
       }
+    });
+
+    test('distinct templates render long AWB and address on narrow portraits', () async {
+      const styles = ['pod', 'editorial', 'technical', 'geo', 'split', 'ribbon'];
+      final source = File('${tempDir.path}/long-metadata-source.png');
+      final original = img.Image(width: 480, height: 800);
+      img.fill(original, color: img.ColorRgb8(180, 180, 180));
+      await source.writeAsBytes(img.encodePng(original));
+      final sourceBytes = await source.readAsBytes();
+
+      for (final style in styles) {
+        final destination = File('${tempDir.path}/long-metadata-$style.png');
+        await WatermarkService.burn(
+          sourcePath: source.path,
+          destPath: destination.path,
+          style: style,
+          position: 'bottomRight',
+          lines: const [
+            'WAKTU: 2026-12-06 08:30:00',
+            'AWB: TERMULSCAN-123456789012345678901234567890',
+            'GPS: -7.966620, 112.632630',
+            'ALAMAT: Jalan Contoh Nomor 123, Kelurahan Lowokwaru, Kecamatan Lowokwaru, Kota Malang, Jawa Timur, Indonesia',
+            'Operator: Kurir Pengiriman',
+          ],
+        );
+        final output = img.decodeImage(await destination.readAsBytes());
+        expect(output, isNotNull, reason: 'Gagal render $style');
+        expect(output!.width, original.width, reason: '$style mengubah lebar');
+        expect(output.height, original.height, reason: '$style mengubah tinggi');
+        expect(await destination.length(), greaterThan(0));
+      }
+      expect(await source.readAsBytes(), orderedEquals(sourceBytes),
+          reason: 'Render template tidak boleh mengubah foto mentah');
     });
 
     test('new templates preserve portrait, landscape and square photo proportions', () async {

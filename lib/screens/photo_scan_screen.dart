@@ -157,6 +157,7 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
     if (mounted) setState(() => _isSaving = true);
 
     var captureStage = 'memeriksa izin lokasi';
+    String? cameraTempPath;
     try {
       if (!_locationGranted) {
         await _checkLocationPermission();
@@ -198,6 +199,7 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
         preferredCameraDevice: CameraDevice.rear,
       );
       if (xfile == null) return;
+      cameraTempPath = xfile.path;
 
       // Catat waktu sedekat mungkin dengan saat kamera mengembalikan foto.
       // GPS dimulai paralel dengan pratinjau agar tidak menambah waktu tunggu
@@ -207,12 +209,13 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
 
       HapticFeedback.mediumImpact();
       captureStage = 'menampilkan pratinjau foto';
-      final confirmed = await _showPreviewAndConfirm(xfile.path);
+      final confirmed = await _showPreviewAndConfirm(
+        xfile.path,
+        capturedAt: capturedAt,
+        coordinatesFuture: coordsFuture,
+      );
       if (!mounted) return;
-      if (!confirmed) {
-        _deleteTempFile(xfile.path);
-        return;
-      }
+      if (!confirmed) return;
 
       captureStage = 'menyalin foto, menyimpan riwayat, GPS, dan watermark';
       final entry = await _savePhotoWithCaptureLocation(
@@ -227,6 +230,9 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
       debugPrint('Capture gagal pada tahap "$captureStage": $e\\n$st');
       if (mounted) _showError('Gagal ambil foto saat $captureStage: $e');
     } finally {
+      // File picker tidak lagi diperlukan setelah salinan aplikasi dibuat.
+      // Berlaku juga saat preview dibatalkan atau penyimpanan gagal.
+      if (cameraTempPath != null) _deleteTempFile(cameraTempPath);
       if (mounted) setState(() => _isSaving = false);
     }
   }
@@ -348,14 +354,24 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
         }
       }
 
-      final confirmed = await _showPreviewAndConfirm(xfile.path);
+      // Pakai satu timestamp impor untuk preview dan watermark tersimpan.
+      final importedAt = DateTime.now();
+      final confirmed = await _showPreviewAndConfirm(
+        xfile.path,
+        capturedAt: importedAt,
+        isGallery: true,
+      );
       if (!mounted) return;
       if (!confirmed) {
         _deleteTempFile(xfile.path);
         return;
       }
 
-      final entry = await _savePhotoWithCaptureLocation(xfile.path, isGallery: true);
+      final entry = await _savePhotoWithCaptureLocation(
+        xfile.path,
+        isGallery: true,
+        capturedAt: importedAt,
+      );
       _finishSavingPhoto(entry);
     } catch (e) {
       if (mounted) _showError('Gagal memilih foto: $e');
@@ -386,9 +402,33 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
       await _storage.savePhotoRawCopy(sourcePath, savedPath);
 
       onStageChanged?.call('mengambil koordinat GPS');
+      // GPS adalah metadata opsional: kegagalan provider tidak boleh
+      // menggagalkan foto yang sudah disalin ke penyimpanan aplikasi.
       final captureCoords = isGallery
           ? null
-          : await (captureCoordsFuture ?? _loc.getCoordinatesOnly());
+          : await (captureCoordsFuture ?? _loc.getCoordinatesOnly())
+              .timeout(
+                const Duration(seconds: 12),
+                onTimeout: () => (
+                  lat: null,
+                  lng: null,
+                  accuracy: null,
+                  ageMillis: null,
+                  provider: null,
+                  isFallback: false,
+                ),
+              )
+              .catchError((Object error) {
+                debugPrint('GPS simpan foto gagal: $error');
+                return (
+                  lat: null,
+                  lng: null,
+                  accuracy: null,
+                  ageMillis: null,
+                  provider: null,
+                  isFallback: false,
+                );
+              });
 
       // Persist the history entry and recovery task BEFORE burning the
       // watermark. If Android kills the process during image processing, the
@@ -604,13 +644,22 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
   // UI Helpers
   // ============================================================================
 
-  Future<bool> _showPreviewAndConfirm(String path) async {
+  Future<bool> _showPreviewAndConfirm(
+    String path, {
+    DateTime? capturedAt,
+    bool isGallery = false,
+    Future<({double? lat, double? lng, double? accuracy, int? ageMillis, String? provider, bool isFallback})>? coordinatesFuture,
+  }) async {
     final result = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         fullscreenDialog: true,
         builder: (_) => _PhotoPreviewScreen(
           imagePath: path,
           barcode: _barcode,
+          capturedAt: capturedAt,
+          isGallery: isGallery,
+          coordinatesFuture: coordinatesFuture,
+          settings: _wmSettings,
         ),
       ),
     );
@@ -828,20 +877,191 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
   }
 }
 
-class _PhotoPreviewScreen extends StatelessWidget {
+class _PhotoPreviewScreen extends StatefulWidget {
   final String imagePath;
   final String? barcode;
+  final DateTime? capturedAt;
+  final bool isGallery;
+  final Future<({double? lat, double? lng, double? accuracy, int? ageMillis, String? provider, bool isFallback})>? coordinatesFuture;
+  final WatermarkSettings settings;
 
   const _PhotoPreviewScreen({
     required this.imagePath,
+    required this.settings,
     this.barcode,
+    this.capturedAt,
+    this.isGallery = false,
+    this.coordinatesFuture,
   });
 
   @override
-  Widget build(BuildContext context) {
-    final hasBarcode = barcode != null && barcode!.isNotEmpty;
+  State<_PhotoPreviewScreen> createState() => _PhotoPreviewScreenState();
+}
 
-    return Scaffold(
+class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
+  String? _renderedPath;
+  bool _rendering = false;
+  bool _lateRenderPending = false;
+  String? _previewWarning;
+
+  @override
+  void initState() {
+    super.initState();
+    _prepareWatermarkPreview();
+  }
+
+  Future<void> _prepareWatermarkPreview() async {
+    // Cegah render ganda jika retry dipicu berulang sebelum frame diperbarui.
+    if (_rendering || _lateRenderPending || _renderedPath != null || widget.capturedAt == null) return;
+    setState(() {
+      _rendering = true;
+      _previewWarning = null;
+    });
+    String? temporaryPath;
+    try {
+      // Jangan biarkan GPS yang lambat menahan pratinjau tanpa batas.
+      // Future asli tetap dipakai oleh proses simpan agar lokasi tidak hilang.
+      final coords = await widget.coordinatesFuture?.timeout(
+        const Duration(seconds: 3),
+        onTimeout: () => (
+          lat: null,
+          lng: null,
+          accuracy: null,
+          ageMillis: null,
+          provider: null,
+          isFallback: false,
+        ),
+      ).catchError((Object error) {
+        debugPrint('GPS preview tidak tersedia: $error');
+        return (
+          lat: null,
+          lng: null,
+          accuracy: null,
+          ageMillis: null,
+          provider: null,
+          isFallback: false,
+        );
+      });
+      if (!mounted) return;
+      if (!widget.isGallery && (coords?.lat == null || coords?.lng == null)) {
+        setState(() => _previewWarning =
+            'GPS belum tersedia pada pratinjau. Lokasi pada foto tersimpan dapat lebih lengkap.');
+      }
+      final source = File(widget.imagePath);
+      if (!await source.exists()) {
+        if (mounted) {
+          setState(() => _previewWarning =
+              'File foto belum tersedia. Coba lagi preview atau ambil ulang foto.');
+        }
+        return;
+      }
+      temporaryPath = '${widget.imagePath}.preview_wm_${DateTime.now().microsecondsSinceEpoch}.jpg';
+      final lines = <String>[
+        '${widget.isGallery ? 'WAKTU IMPOR' : 'WAKTU'}: ${DateFormat('yyyy-MM-dd HH:mm:ss').format(widget.capturedAt!)}',
+        if (widget.isGallery) 'SUMBER: FOTO GALERI',
+        if (coords?.lat != null && coords?.lng != null)
+          'GPS: ${coords!.lat!.toStringAsFixed(6)}, ${coords.lng!.toStringAsFixed(6)}',
+        // Alamat final dapat muncul setelah reverse geocoding saat penyimpanan.
+        if (!widget.isGallery && (coords?.lat == null || coords?.lng == null))
+          'ALAMAT: Lokasi tidak tersedia',
+        if (widget.barcode != null && widget.barcode!.isNotEmpty)
+          'AWB: ${widget.barcode}',
+        if (widget.settings.operatorName.trim().isNotEmpty)
+          'Operator: ${widget.settings.operatorName.trim()}',
+        if (widget.settings.watermarkStyle == 'timemark' &&
+            widget.settings.customText.trim().isNotEmpty)
+          'CUSTOM_TEXT: ${widget.settings.customText.trim()}',
+      ];
+      Uint8List? logoBytes;
+      if (widget.settings.hasLogo) {
+        final logo = File(widget.settings.logoPath!);
+        if (await logo.exists() && await logo.length() <= 512 * 1024) {
+          logoBytes = await logo.readAsBytes();
+        }
+      }
+      final burnFuture = WatermarkService.burn(
+        sourcePath: widget.imagePath,
+        destPath: temporaryPath,
+        lines: lines,
+        logoBytes: logoBytes,
+        style: widget.settings.watermarkStyle,
+        position: widget.settings.watermarkPosition,
+      );
+      try {
+        await burnFuture.timeout(const Duration(seconds: 20));
+      } on TimeoutException {
+        // Timeout hanya membebaskan UI, tidak menghentikan isolate renderer.
+        // Jangan hapus file yang mungkin masih ditulis. Bersihkan setelah
+        // pekerjaan aslinya selesai, baik berhasil maupun gagal.
+        final latePath = temporaryPath;
+        temporaryPath = null;
+        _lateRenderPending = true;
+        unawaited(burnFuture.then(
+          (_) async {
+            try {
+              await File(latePath).delete();
+            } catch (_) {}
+          },
+          onError: (Object error, StackTrace stack) async {
+            debugPrint('Renderer preview terlambat gagal: $error');
+            try {
+              await File(latePath).delete();
+            } catch (_) {}
+          },
+        ).whenComplete(() {
+          if (mounted) {
+            setState(() => _lateRenderPending = false);
+          } else {
+            _lateRenderPending = false;
+          }
+        }));
+        rethrow;
+      }
+      if (!mounted) return;
+      setState(() => _renderedPath = temporaryPath);
+      temporaryPath = null;
+    } on TimeoutException catch (error) {
+      debugPrint('Preview watermark melewati batas waktu: $error');
+      if (mounted) {
+        setState(() => _previewWarning =
+            'Pratinjau terlalu lama. Tunggu proses lama selesai sebelum mencoba lagi; foto asli aman.');
+      }
+    } catch (error) {
+      debugPrint('Preview watermark gagal: $error');
+      if (mounted) {
+        setState(() => _previewWarning = 'Pratinjau watermark tidak tersedia. Foto asli tetap aman.');
+      }
+    } finally {
+      if (temporaryPath != null) {
+        try {
+          await File(temporaryPath).delete();
+        } catch (_) {}
+      }
+      if (mounted) setState(() => _rendering = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    final path = _renderedPath;
+    if (path != null) {
+      // File preview bukan file sumber; aman dihapus setelah widget ditutup.
+      FileImage(File(path)).evict().then((_) async {
+        try {
+          final file = File(path);
+          if (await file.exists()) await file.delete();
+        } catch (_) {}
+      });
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasBarcode = widget.barcode != null && widget.barcode!.isNotEmpty;
+    return PopScope(
+      canPop: !_rendering,
+      child: Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
         backgroundColor: Colors.black,
@@ -856,7 +1076,8 @@ class _PhotoPreviewScreen extends StatelessWidget {
                 maxScale: 4,
                 child: Center(
                   child: Image.file(
-                    File(imagePath),
+                    File(_renderedPath ?? widget.imagePath),
+                    key: ValueKey(_renderedPath ?? widget.imagePath),
                     fit: BoxFit.contain,
                     errorBuilder: (_, __, ___) => const Icon(
                       Icons.broken_image_outlined,
@@ -867,11 +1088,38 @@ class _PhotoPreviewScreen extends StatelessWidget {
                 ),
               ),
             ),
+            if (_rendering)
+              const Padding(
+                padding: EdgeInsets.all(8),
+                child: Text('Menyiapkan preview watermark…',
+                    style: TextStyle(color: Colors.white70)),
+              ),
+            if (_renderedPath != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                child: Text(widget.isGallery
+                ? 'Pratinjau impor: foto galeri tidak memakai GPS perangkat'
+                : 'Pratinjau: alamat lengkap ditambahkan saat menyimpan',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white70)),
+              ),
+            if (_previewWarning != null)
+              Padding(
+                padding: const EdgeInsets.all(8),
+                child: Text(_previewWarning!,
+                    style: const TextStyle(color: Colors.orangeAccent)),
+              ),
+            if (!_rendering && _renderedPath == null && widget.capturedAt != null)
+              TextButton.icon(
+                onPressed: _lateRenderPending ? null : _prepareWatermarkPreview,
+                icon: const Icon(Icons.refresh),
+                label: const Text('COBA LAGI PREVIEW'),
+              ),
             if (hasBarcode)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                 child: Text(
-                  'Barcode: $barcode',
+                  'Barcode: ${widget.barcode}',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
@@ -884,7 +1132,7 @@ class _PhotoPreviewScreen extends StatelessWidget {
                 children: [
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: () => Navigator.pop(context, false),
+                      onPressed: _rendering ? null : () => Navigator.pop(context, false),
                       icon: const Icon(Icons.refresh),
                       label: const Text('ULANGI'),
                       style: OutlinedButton.styleFrom(
@@ -896,7 +1144,7 @@ class _PhotoPreviewScreen extends StatelessWidget {
                   const Gap(12),
                   Expanded(
                     child: ElevatedButton.icon(
-                      onPressed: () => Navigator.pop(context, true),
+                      onPressed: _rendering ? null : () => Navigator.pop(context, true),
                       icon: const Icon(Icons.check),
                       label: const Text('GUNAKAN'),
                     ),
@@ -906,6 +1154,7 @@ class _PhotoPreviewScreen extends StatelessWidget {
             ),
           ],
         ),
+      ),
       ),
     );
   }
