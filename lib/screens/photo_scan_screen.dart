@@ -226,6 +226,9 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
         captureCoordsFuture: coordsFuture,
         onStageChanged: (stage) => captureStage = stage,
       );
+      // Foto dan raw recovery copy sudah aman di penyimpanan aplikasi.
+      // Hapus hanya file sementara dari ImagePicker kamera.
+      _deleteTempFile(xfile.path);
       _finishSavingPhoto(entry);
     } catch (e, st) {
       debugPrint('Capture gagal pada tahap "$captureStage": $e\\n$st');
