@@ -900,7 +900,17 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
           provider: null,
           isFallback: false,
         ),
-      );
+      ).catchError((Object error) {
+        debugPrint('GPS preview tidak tersedia: $error');
+        return (
+          lat: null,
+          lng: null,
+          accuracy: null,
+          ageMillis: null,
+          provider: null,
+          isFallback: false,
+        );
+      });
       if (!mounted) return;
       if (!widget.isGallery && (coords?.lat == null || coords?.lng == null)) {
         setState(() => _previewWarning =
