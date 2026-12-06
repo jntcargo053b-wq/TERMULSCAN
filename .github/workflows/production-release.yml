@@ -112,6 +112,17 @@ jobs:
             echo "::error::APK signer does not match the configured production keystore"
             exit 1
           fi
+          # The repository contains a fixed testing keystore. Never publish
+          # an APK signed with that certificate as a production release.
+          DEBUG_CERT_SHA256="$(keytool -list -v -keystore android/debug-fixed.keystore -alias termulscan-debug -storepass termulscan-debug | sed -n 's/^[[:space:]]*SHA256: //p' | head -n 1 | tr -d ':' | tr '[:upper:]')"
+          if [ -z "$DEBUG_CERT_SHA256" ]; then
+            echo "::error::Could not verify the repository testing certificate"
+            exit 1
+          fi
+          if [ "$APK_CERT_SHA256" = "$DEBUG_CERT_SHA256" ]; then
+            echo "::error::Refusing to publish an APK signed with the testing keystore"
+            exit 1
+          fi
           "$APKSIGNER" verify --verbose "$APK"
           echo "APK signature matches the configured production keystore."
 
