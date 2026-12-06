@@ -902,6 +902,10 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
         ),
       );
       if (!mounted) return;
+      if (!widget.isGallery && (coords?.lat == null || coords?.lng == null)) {
+        setState(() => _previewWarning =
+            'GPS belum tersedia pada pratinjau. Lokasi pada foto tersimpan dapat lebih lengkap.');
+      }
       final source = File(widget.imagePath);
       if (!await source.exists()) return;
       temporaryPath = '${widget.imagePath}.preview_wm_${DateTime.now().microsecondsSinceEpoch}.jpg';
