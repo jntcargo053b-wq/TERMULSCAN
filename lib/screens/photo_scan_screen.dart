@@ -959,7 +959,7 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
         // Timeout hanya membebaskan UI, tidak menghentikan isolate renderer.
         // Jangan hapus file yang mungkin masih ditulis. Bersihkan setelah
         // pekerjaan aslinya selesai, baik berhasil maupun gagal.
-        final latePath = temporaryPath!;
+        final latePath = temporaryPath;
         temporaryPath = null;
         unawaited(burnFuture.then(
           (_) async {
