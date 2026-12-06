@@ -945,7 +945,7 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
           logoBytes = await logo.readAsBytes();
         }
       }
-      await WatermarkService.burn(
+      final burnFuture = WatermarkService.burn(
         sourcePath: widget.imagePath,
         destPath: temporaryPath,
         lines: lines,
@@ -953,6 +953,29 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
         style: widget.settings.watermarkStyle,
         position: widget.settings.watermarkPosition,
       );
+      try {
+        await burnFuture.timeout(const Duration(seconds: 20));
+      } on TimeoutException {
+        // Timeout hanya membebaskan UI, tidak menghentikan isolate renderer.
+        // Jangan hapus file yang mungkin masih ditulis. Bersihkan setelah
+        // pekerjaan aslinya selesai, baik berhasil maupun gagal.
+        final latePath = temporaryPath!;
+        temporaryPath = null;
+        unawaited(burnFuture.then(
+          (_) async {
+            try {
+              await File(latePath).delete();
+            } catch (_) {}
+          },
+          onError: (Object error, StackTrace stack) async {
+            debugPrint('Renderer preview terlambat gagal: $error');
+            try {
+              await File(latePath).delete();
+            } catch (_) {}
+          },
+        ));
+        rethrow;
+      }
       if (!mounted) return;
       setState(() => _renderedPath = temporaryPath);
       temporaryPath = null;
