@@ -1041,7 +1041,7 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
                 children: [
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: () => Navigator.pop(context, false),
+                      onPressed: _rendering ? null : () => Navigator.pop(context, false),
                       icon: const Icon(Icons.refresh),
                       label: const Text('ULANGI'),
                       style: OutlinedButton.styleFrom(
@@ -1053,7 +1053,7 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
                   const Gap(12),
                   Expanded(
                     child: ElevatedButton.icon(
-                      onPressed: () => Navigator.pop(context, true),
+                      onPressed: _rendering ? null : () => Navigator.pop(context, true),
                       icon: const Icon(Icons.check),
                       label: const Text('GUNAKAN'),
                     ),
