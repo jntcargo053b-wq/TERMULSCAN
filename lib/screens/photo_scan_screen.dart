@@ -901,6 +901,7 @@ class _PhotoPreviewScreen extends StatefulWidget {
 class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
   String? _renderedPath;
   bool _rendering = false;
+  bool _lateRenderPending = false;
   String? _previewWarning;
 
   @override
@@ -911,7 +912,7 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
 
   Future<void> _prepareWatermarkPreview() async {
     // Cegah render ganda jika retry dipicu berulang sebelum frame diperbarui.
-    if (_rendering || _renderedPath != null || widget.capturedAt == null) return;
+    if (_rendering || _lateRenderPending || _renderedPath != null || widget.capturedAt == null) return;
     setState(() {
       _rendering = true;
       _previewWarning = null;
@@ -994,6 +995,7 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
         // pekerjaan aslinya selesai, baik berhasil maupun gagal.
         final latePath = temporaryPath;
         temporaryPath = null;
+        _lateRenderPending = true;
         unawaited(burnFuture.then(
           (_) async {
             try {
@@ -1006,7 +1008,13 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
               await File(latePath).delete();
             } catch (_) {}
           },
-        ));
+        ).whenComplete(() {
+          if (mounted) {
+            setState(() => _lateRenderPending = false);
+          } else {
+            _lateRenderPending = false;
+          }
+        }));
         rethrow;
       }
       if (!mounted) return;
@@ -1016,7 +1024,7 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
       debugPrint('Preview watermark melewati batas waktu: $error');
       if (mounted) {
         setState(() => _previewWarning =
-            'Pratinjau terlalu lama. Foto asli aman; coba lagi atau kembali.');
+            'Pratinjau terlalu lama. Tunggu proses lama selesai sebelum mencoba lagi; foto asli aman.');
       }
     } catch (error) {
       debugPrint('Preview watermark gagal: $error');
@@ -1103,7 +1111,7 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
               ),
             if (!_rendering && _renderedPath == null && widget.capturedAt != null)
               TextButton.icon(
-                onPressed: _prepareWatermarkPreview,
+                onPressed: _lateRenderPending ? null : _prepareWatermarkPreview,
                 icon: const Icon(Icons.refresh),
                 label: const Text('COBA LAGI PREVIEW'),
               ),
