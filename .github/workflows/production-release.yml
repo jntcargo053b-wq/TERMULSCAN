@@ -7,6 +7,10 @@ on:
         description: 'Android versionCode (must exceed installed APK versionCode)'
         required: true
         type: number
+      installed_cert_sha256:
+        description: 'SHA-256 fingerprint of the certificate used by the currently installed production APK (64 hex characters)'
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -164,8 +168,17 @@ jobs:
             echo "::error::Refusing to publish an APK signed with the testing keystore"
             exit 1
           fi
+          EXPECTED_INSTALLED_SHA256="$(printf '%s' "${{ inputs.installed_cert_sha256 }}" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
+          if ! [[ "$EXPECTED_INSTALLED_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Installed APK certificate fingerprint must be 64 hexadecimal characters"
+            exit 1
+          fi
+          if [ "$APK_CERT_SHA256" != "$EXPECTED_INSTALLED_SHA256" ]; then
+            echo "::error::Production APK certificate differs from the installed app certificate"
+            exit 1
+          fi
           "$APKSIGNER" verify --verbose "$APK"
-          echo "APK signature matches the configured production keystore."
+          echo "APK signature matches the configured production keystore and installed app certificate."
 
       - name: Publish GitHub Release
         shell: bash
