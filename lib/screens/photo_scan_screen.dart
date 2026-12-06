@@ -884,7 +884,8 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
   }
 
   Future<void> _prepareWatermarkPreview() async {
-    if (widget.capturedAt == null) return;
+    // Cegah render ganda jika retry dipicu berulang sebelum frame diperbarui.
+    if (_rendering || _renderedPath != null || widget.capturedAt == null) return;
     setState(() {
       _rendering = true;
       _previewWarning = null;
