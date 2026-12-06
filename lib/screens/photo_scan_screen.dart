@@ -979,6 +979,12 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
       if (!mounted) return;
       setState(() => _renderedPath = temporaryPath);
       temporaryPath = null;
+    } on TimeoutException catch (error) {
+      debugPrint('Preview watermark melewati batas waktu: $error');
+      if (mounted) {
+        setState(() => _previewWarning =
+            'Pratinjau terlalu lama. Foto asli aman; coba lagi atau kembali.');
+      }
     } catch (error) {
       debugPrint('Preview watermark gagal: $error');
       if (mounted) {
