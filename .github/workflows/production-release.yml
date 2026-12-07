@@ -1,0 +1,223 @@
+name: TERMULSCAN Production Signed Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: 'Android versionCode (must exceed installed APK versionCode)'
+        required: true
+        type: number
+      installed_version_code:
+        description: 'versionCode of the APK currently installed on the device'
+        required: true
+        type: number
+      installed_cert_sha256:
+        description: 'SHA-256 fingerprint of the certificate used by the currently installed production APK (64 hex characters)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: termulscan-production-release
+  cancel-in-progress: false
+
+jobs:
+  signed-release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate production signing secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.TERMULSCAN_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.TERMULSCAN_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.TERMULSCAN_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.TERMULSCAN_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in KEYSTORE_B64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing required production signing secret: $name"
+              exit 1
+            fi
+          done
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.38.0'
+          channel: stable
+          cache: true
+
+      - name: Prepare production keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.TERMULSCAN_KEYSTORE_BASE64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/termulscan-signing"
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/termulscan-signing/release.keystore"
+          test -s "$RUNNER_TEMP/termulscan-signing/release.keystore"
+          echo "TERMULSCAN_KEYSTORE_PATH=$RUNNER_TEMP/termulscan-signing/release.keystore" >> "$GITHUB_ENV"
+
+      - name: Write local.properties
+        shell: bash
+        run: |
+          FLUTTER_SDK="$(dirname "$(dirname "$(which flutter)")")"
+          echo "flutter.sdk=$FLUTTER_SDK" > android/local.properties
+          echo "sdk.dir=$ANDROID_SDK_ROOT" >> android/local.properties
+
+      - name: Dependencies
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Test
+        run: flutter test
+
+      - name: Install Android NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          NDK_VERSION="28.2.13676358"
+          for attempt in 1 2 3; do
+            if yes | "$SDKMANAGER" --install "ndk;$NDK_VERSION" || true; then
+              if [ -f "$ANDROID_SDK_ROOT/ndk/$NDK_VERSION/source.properties" ]; then exit 0; fi
+            fi
+            sleep 10
+          done
+          exit 1
+
+      - name: Validate versionCode
+        shell: bash
+        env:
+          VERSION_CODE: ${{ inputs.version_code }}
+          INSTALLED_VERSION_CODE: ${{ inputs.installed_version_code }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]] || [ "$VERSION_CODE" -gt 2100000000 ]; then
+            echo "::error::versionCode must be a positive integer no greater than 2100000000"
+            exit 1
+          fi
+          if ! [[ "$INSTALLED_VERSION_CODE" =~ ^[0-9]+$ ]] || [ "$INSTALLED_VERSION_CODE" -gt 2100000000 ]; then
+            echo "::error::Installed versionCode must be a non-negative integer no greater than 2100000000"
+            exit 1
+          fi
+          if [ "$VERSION_CODE" -le "$INSTALLED_VERSION_CODE" ]; then
+            echo "::error::New versionCode must be greater than the installed APK versionCode"
+            exit 1
+          fi
+
+      - name: Build signed release APK
+        env:
+          VERSION_CODE: ${{ inputs.version_code }}
+          TERMULSCAN_KEYSTORE_PASSWORD: ${{ secrets.TERMULSCAN_KEYSTORE_PASSWORD }}
+          TERMULSCAN_KEY_ALIAS: ${{ secrets.TERMULSCAN_KEY_ALIAS }}
+          TERMULSCAN_KEY_PASSWORD: ${{ secrets.TERMULSCAN_KEY_PASSWORD }}
+        run: flutter build apk --release --build-number="$VERSION_CODE"
+
+      - name: Verify APK identity and version
+        shell: bash
+        env:
+          EXPECTED_VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          test -s "$APK"
+          AAPT="$(find "$ANDROID_SDK_ROOT/build-tools" -type f -name aapt -print | sort -V | tail -n 1)"
+          test -n "$AAPT"
+          BADGING="$("$AAPT" dump badging "$APK")"
+          PACKAGE_LINE="$(printf '%s\n' "$BADGING" | grep '^package: ' | head -n 1)"
+          EXPECTED_PACKAGE="com.termulscan.app"
+          if [[ "$PACKAGE_LINE" != *"name='$EXPECTED_PACKAGE'"* ]]; then
+            echo "::error::APK applicationId does not match $EXPECTED_PACKAGE"
+            exit 1
+          fi
+          if [[ "$PACKAGE_LINE" != *"versionCode='$EXPECTED_VERSION_CODE'"* ]]; then
+            echo "::error::APK versionCode differs from the requested version"
+            exit 1
+          fi
+          echo "Verified APK package and versionCode."
+
+      - name: Verify APK signature
+        env:
+          TERMULSCAN_KEYSTORE_PASSWORD: ${{ secrets.TERMULSCAN_KEYSTORE_PASSWORD }}
+          TERMULSCAN_KEY_ALIAS: ${{ secrets.TERMULSCAN_KEY_ALIAS }}
+          INSTALLED_CERT_SHA256: ${{ inputs.installed_cert_sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          test -s "$APK"
+          APKSIGNER="$(find "$ANDROID_SDK_ROOT/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
+          test -n "$APKSIGNER"
+          APK_CERT_SHA256="$("$APKSIGNER" verify --print-certs "$APK" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n 1)"
+          KEYSTORE_CERT_SHA256="$(keytool -list -v -keystore "$TERMULSCAN_KEYSTORE_PATH" -alias "$TERMULSCAN_KEY_ALIAS" -storepass "$TERMULSCAN_KEYSTORE_PASSWORD" | sed -n 's/^[[:space:]]*SHA256: //p' | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          if [ -z "$APK_CERT_SHA256" ] || [ -z "$KEYSTORE_CERT_SHA256" ]; then
+            echo "::error::Could not read APK or keystore signing certificate fingerprint"
+            exit 1
+          fi
+          if [ "$APK_CERT_SHA256" != "$KEYSTORE_CERT_SHA256" ]; then
+            echo "::error::APK signer does not match the configured production keystore"
+            exit 1
+          fi
+          # The repository contains a fixed testing keystore. Never publish
+          # an APK signed with that certificate as a production release.
+          DEBUG_CERT_SHA256="$(keytool -list -v -keystore android/debug-fixed.keystore -alias termulscan-debug -storepass termulscan-debug | sed -n 's/^[[:space:]]*SHA256: //p' | head -n 1 | tr -d ':' | tr '[:upper:]')"
+          if [ -z "$DEBUG_CERT_SHA256" ]; then
+            echo "::error::Could not verify the repository testing certificate"
+            exit 1
+          fi
+          if [ "$APK_CERT_SHA256" = "$DEBUG_CERT_SHA256" ]; then
+            echo "::error::Refusing to publish an APK signed with the testing keystore"
+            exit 1
+          fi
+          EXPECTED_INSTALLED_SHA256="$(printf '%s' "$INSTALLED_CERT_SHA256" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
+          if ! [[ "$EXPECTED_INSTALLED_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Installed APK certificate fingerprint must be 64 hexadecimal characters"
+            exit 1
+          fi
+          if [ "$APK_CERT_SHA256" != "$EXPECTED_INSTALLED_SHA256" ]; then
+            echo "::error::Production APK certificate differs from the installed app certificate"
+            exit 1
+          fi
+          "$APKSIGNER" verify --verbose "$APK"
+          echo "APK signature matches the configured production keystore and installed app certificate."
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          TAG="termulscan-production-${GITHUB_RUN_NUMBER}"
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          RELEASE_APK="build/app/outputs/flutter-apk/TERMULSCAN-production-vc${VERSION_CODE}.apk"
+          test -s "$APK"
+          cp "$APK" "$RELEASE_APK"
+          sha256sum "$RELEASE_APK"
+          gh release create "$TAG" "$RELEASE_APK" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "TERMULSCAN Production vc${VERSION_CODE}" \
+            --notes "Production-signed APK from commit ${GITHUB_SHA}. Android versionCode: ${VERSION_CODE}. Signature was checked against the supplied installed-app certificate fingerprint. Install as an update only if the installed package ID and certificate match."
+      - name: Remove signing material
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/termulscan-signing"
