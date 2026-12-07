@@ -34,10 +34,10 @@ jobs:
 
       - name: Validate production signing secrets
         env:
-          KEYSTORE_B64: ${{ secrets.TERMULSCAN_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.TERMULSCAN_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.TERMULSCAN_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.TERMULSCAN_KEY_PASSWORD }}
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
@@ -63,7 +63,7 @@ jobs:
 
       - name: Prepare production keystore
         env:
-          KEYSTORE_B64: ${{ secrets.TERMULSCAN_KEYSTORE_BASE64 }}
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
         shell: bash
         run: |
           set -euo pipefail
@@ -126,9 +126,9 @@ jobs:
       - name: Build signed release APK
         env:
           VERSION_CODE: ${{ inputs.version_code }}
-          TERMULSCAN_KEYSTORE_PASSWORD: ${{ secrets.TERMULSCAN_KEYSTORE_PASSWORD }}
-          TERMULSCAN_KEY_ALIAS: ${{ secrets.TERMULSCAN_KEY_ALIAS }}
-          TERMULSCAN_KEY_PASSWORD: ${{ secrets.TERMULSCAN_KEY_PASSWORD }}
+          TERMULSCAN_KEYSTORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          TERMULSCAN_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          TERMULSCAN_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: flutter build apk --release --build-number="$VERSION_CODE"
 
       - name: Verify APK identity and version
@@ -156,8 +156,8 @@ jobs:
 
       - name: Verify APK signature
         env:
-          TERMULSCAN_KEYSTORE_PASSWORD: ${{ secrets.TERMULSCAN_KEYSTORE_PASSWORD }}
-          TERMULSCAN_KEY_ALIAS: ${{ secrets.TERMULSCAN_KEY_ALIAS }}
+          TERMULSCAN_KEYSTORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          TERMULSCAN_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           INSTALLED_CERT_SHA256: ${{ inputs.installed_cert_sha256 }}
         shell: bash
         run: |
