@@ -203,13 +203,20 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION_CODE: ${{ inputs.version_code }}
         run: |
           set -euo pipefail
           TAG="termulscan-production-${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" build/app/outputs/flutter-apk/app-release.apk \
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          RELEASE_APK="build/app/outputs/flutter-apk/TERMULSCAN-production-vc${VERSION_CODE}.apk"
+          test -s "$APK"
+          cp "$APK" "$RELEASE_APK"
+          sha256sum "$RELEASE_APK"
+          gh release create "$TAG" "$RELEASE_APK" \
             --repo "$GITHUB_REPOSITORY" \
-            --title "TERMULSCAN Production ${GITHUB_RUN_NUMBER}" \
-            --notes "Production-signed APK from commit ${GITHUB_SHA}. Verify certificate continuity with installed app before upgrading."
+            --target "$GITHUB_SHA" \
+            --title "TERMULSCAN Production vc${VERSION_CODE}" \
+            --notes "Production-signed APK from commit ${GITHUB_SHA}. Android versionCode: ${VERSION_CODE}. Signature was checked against the supplied installed-app certificate fingerprint. Install as an update only if the installed package ID and certificate match."
       - name: Remove signing material
         if: always()
         shell: bash
