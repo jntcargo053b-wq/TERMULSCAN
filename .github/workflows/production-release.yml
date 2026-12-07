@@ -73,6 +73,31 @@ jobs:
           test -s "$RUNNER_TEMP/termulscan-signing/release.keystore"
           echo "TERMULSCAN_KEYSTORE_PATH=$RUNNER_TEMP/termulscan-signing/release.keystore" >> "$GITHUB_ENV"
 
+      - name: Validate keystore and installed certificate before build
+        shell: bash
+        env:
+          TERMULSCAN_KEYSTORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          TERMULSCAN_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          EXPECTED_CERT: ${{ inputs.installed_cert_sha256 }}
+        run: |
+          set -euo pipefail
+          STORE="$TERMULSCAN_KEYSTORE_PATH"
+          if ! keytool -list -keystore "$STORE" -storepass "$TERMULSCAN_KEYSTORE_PASSWORD" -alias "$TERMULSCAN_KEY_ALIAS" > "$RUNNER_TEMP/termulscan-keytool-check.log" 2>&1; then
+            echo "::error::Cannot read signing keystore or alias. Check that KEYSTORE_BASE64 contains a real keystore and that KEY_STORE_PASSWORD and KEY_ALIAS match it. The secret values are not displayed."
+            exit 1
+          fi
+          EXPECTED="$(printf '%s' "$EXPECTED_CERT" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
+          if ! [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Installed certificate fingerprint must contain 64 hex characters."
+            exit 1
+          fi
+          CERT="$(keytool -list -v -keystore "$STORE" -storepass "$TERMULSCAN_KEYSTORE_PASSWORD" -alias "$TERMULSCAN_KEY_ALIAS" | sed -n 's/^[[:space:]]*SHA256: //p' | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          if [ "$CERT" != "$EXPECTED" ]; then
+            echo "::error::Keystore certificate does not match the currently installed TERMULScan app. Refusing to build an incompatible update."
+            exit 1
+          fi
+          echo "Production keystore is readable and matches the installed app certificate."
+
       - name: Write local.properties
         shell: bash
         run: |
