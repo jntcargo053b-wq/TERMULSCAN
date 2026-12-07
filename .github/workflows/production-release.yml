@@ -7,6 +7,10 @@ on:
         description: 'Android versionCode (must exceed installed APK versionCode)'
         required: true
         type: number
+      installed_version_code:
+        description: 'versionCode of the APK currently installed on the device'
+        required: true
+        type: number
       installed_cert_sha256:
         description: 'SHA-256 fingerprint of the certificate used by the currently installed production APK (64 hex characters)'
         required: true
@@ -103,10 +107,19 @@ jobs:
         shell: bash
         env:
           VERSION_CODE: ${{ inputs.version_code }}
+          INSTALLED_VERSION_CODE: ${{ inputs.installed_version_code }}
         run: |
           set -euo pipefail
           if ! [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]] || [ "$VERSION_CODE" -gt 2100000000 ]; then
             echo "::error::versionCode must be a positive integer no greater than 2100000000"
+            exit 1
+          fi
+          if ! [[ "$INSTALLED_VERSION_CODE" =~ ^[0-9]+$ ]] || [ "$INSTALLED_VERSION_CODE" -gt 2100000000 ]; then
+            echo "::error::Installed versionCode must be a non-negative integer no greater than 2100000000"
+            exit 1
+          fi
+          if [ "$VERSION_CODE" -le "$INSTALLED_VERSION_CODE" ]; then
+            echo "::error::New versionCode must be greater than the installed APK versionCode"
             exit 1
           fi
 
