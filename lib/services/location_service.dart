@@ -190,17 +190,30 @@ class LocationService {
       final data = json.decode(response.body);
       final addr = data['address'];
       if (addr == null) return null;
+      // Pertahankan komponen jalan, dusun/lingkungan, desa/kelurahan,
+      // kecamatan, kabupaten/kota dan provinsi jika tersedia di OSM.
+      // Jangan mengarang nomor rumah atau menggeser koordinat asli.
       final parts = <String>[];
-      final city = addr['city'] ?? addr['town'] ?? addr['regency'] ?? addr['county'];
-      final state = addr['state'];
-      final road = addr['road'] ?? addr['pedestrian'] ?? addr['path'];
-      final village = addr['village'] ?? addr['suburb'] ??
-          addr['neighbourhood'] ?? addr['city_district'] ??
-          addr['district'] ?? addr['subdistrict'];
-      if (road != null) parts.add(road);
-      if (village != null) parts.add(village);
-      if (city != null) parts.add(city);
-      if (state != null) parts.add(state);
+      final seen = <String>{};
+      void addPart(dynamic value) {
+        if (value is! String) return;
+        final cleaned = value.trim();
+        if (cleaned.isEmpty) return;
+        if (seen.add(cleaned.toLowerCase())) parts.add(cleaned);
+      }
+      addPart(addr['house_number'] != null && addr['road'] != null
+          ? "${addr['road']} No. ${addr['house_number']}"
+          : null);
+      if (parts.isEmpty) {
+        addPart(addr['road'] ?? addr['pedestrian'] ?? addr['path'] ??
+            addr['residential']);
+      }
+      addPart(addr['hamlet'] ?? addr['neighbourhood'] ?? addr['quarter']);
+      addPart(addr['village'] ?? addr['suburb'] ?? addr['city_district']);
+      addPart(addr['subdistrict'] ?? addr['district'] ?? addr['municipality']);
+      addPart(addr['city'] ?? addr['town'] ?? addr['regency'] ?? addr['county']);
+      addPart(addr['state']);
+      addPart(addr['postcode']);
       return parts.isNotEmpty ? parts.join(', ') : data['display_name'];
     } catch (e) {
       return null;
