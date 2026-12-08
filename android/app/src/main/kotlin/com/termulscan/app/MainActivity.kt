@@ -26,7 +26,7 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
                 if (call.method == "getLocation") {
-                    getCurrentLocation(result)
+                    getCurrentLocation(result, call.argument<Boolean>("forceFresh") == true)
                 } else if (call.method == "getStorageInfo") {
                     getStorageInfo(result)
                 } else {
@@ -54,7 +54,7 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun getCurrentLocation(result: Result) {
+    private fun getCurrentLocation(result: Result, forceFresh: Boolean = false) {
         val hasFineLocation = checkSelfPermission(
             Manifest.permission.ACCESS_FINE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
@@ -109,7 +109,7 @@ class MainActivity : FlutterActivity() {
 
         // GPS light: tampilkan koordinat terakhir yang masih baru tanpa
         // menunggu akurasi tertentu. Akurasi tetap dikirim sebagai metadata.
-        if (cachedBest != null) {
+        if (cachedBest != null && !forceFresh) {
             result.success(locationMap(cachedBest, ageMillis(cachedBest) > 3_000L))
             return
         }
