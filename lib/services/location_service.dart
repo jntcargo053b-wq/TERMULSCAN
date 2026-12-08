@@ -23,9 +23,9 @@ class LocationService {
   final List<String> _addressCacheOrder = [];
   final Map<String, Future<String?>> _inFlightGeocodes = {};
 
-  Future<({double? lat, double? lng, double? accuracy, int? ageMillis, String? provider, bool isFallback})> getCoordinatesOnly() async {
+  Future<({double? lat, double? lng, double? accuracy, int? ageMillis, String? provider, bool isFallback})> getCoordinatesOnly({bool forceFresh = false}) async {
     try {
-      final result = await _channel.invokeMethod<Map>('getLocation');
+      final result = await _channel.invokeMethod<Map>('getLocation', {'forceFresh': forceFresh});
       if (result == null) return (lat: null, lng: null, accuracy: null, ageMillis: null, provider: null, isFallback: false);
       final lat = (result['lat'] as num?)?.toDouble();
       final lng = (result['lng'] as num?)?.toDouble();
