@@ -83,7 +83,7 @@ jobs:
       # fixed debug/testing keystore when no production keystore is supplied.
       # This build deliberately does not access production signing secrets.
       - name: Build APK without production signing
-        run: flutter build apk --release
+        run: flutter build apk --release --build-number=3
 
       - name: Verify APK is present and signed
         if: github.event_name != 'pull_request'
@@ -105,7 +105,10 @@ jobs:
         run: |
           set -euo pipefail
           TAG="termulscan-test-${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" build/app/outputs/flutter-apk/app-release.apk \
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          RELEASE_APK="build/app/outputs/flutter-apk/TERMULSCAN-test-vc3-${GITHUB_RUN_NUMBER}.apk"
+          cp "$APK" "$RELEASE_APK"
+          gh release create "$TAG" "$RELEASE_APK" \
             --repo "$GITHUB_REPOSITORY" \
-            --title "TERMULScan Test Build ${GITHUB_RUN_NUMBER}" \
-            --notes "Testing APK built from commit ${GITHUB_SHA}. Built without production keystore; cannot update an installation signed with the production certificate."
+            --title "TERMULScan Test Build ${GITHUB_RUN_NUMBER} (vc3)" \
+            --notes "TEST ONLY: APK built from commit ${GITHUB_SHA} with repository testing key, Android versionCode 3. NOT signed with the installed app production certificate. Do NOT uninstall TERMULScan 1.0.1 or clear its data to install this test APK. Production signing will be restored separately."
