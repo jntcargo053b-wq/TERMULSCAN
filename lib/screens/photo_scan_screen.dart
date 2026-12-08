@@ -212,9 +212,24 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
       // Ambil ulang setelah kamera selesai agar koordinat mengikuti waktu foto.
       // Jika refresh gagal, gunakan fix yang sudah didapat saat kamera dibuka.
       final coordsFuture = (() async {
-        final fresh = await _loc.getCoordinatesOnly();
+        // Batasi refresh agar tidak membuat preview/simpan menunggu terlalu lama.
+        // Prewarm sudah berjalan sebelum kamera dibuka.
+        final fresh = await _loc.getCoordinatesOnly().timeout(
+          const Duration(seconds: 5),
+          onTimeout: () => (
+            lat: null,
+            lng: null,
+            accuracy: null,
+            ageMillis: null,
+            provider: null,
+            isFallback: false,
+          ),
+        );
         if (fresh.lat != null && fresh.lng != null) return fresh;
-        return preCameraCoordsFuture;
+        return preCameraCoordsFuture.timeout(
+          const Duration(seconds: 2),
+          onTimeout: () => fresh,
+        );
       })();
 
       HapticFeedback.mediumImpact();
@@ -955,7 +970,7 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
       if (!mounted) return;
       if (!widget.isGallery && (coords?.lat == null || coords?.lng == null)) {
         setState(() => _previewWarning =
-            'GPS belum tersedia pada pratinjau. Lokasi pada foto tersimpan dapat lebih lengkap.');
+            'GPS sedang mencari koordinat. Foto tetap bisa disimpan; lokasi akan diperbarui jika ditemukan.');
       }
       final source = File(widget.imagePath);
       if (!await source.exists()) {
