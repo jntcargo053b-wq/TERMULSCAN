@@ -84,14 +84,10 @@ jobs:
           STORE="$TERMULSCAN_KEYSTORE_PATH"
           # Do not print keystore contents, passwords, aliases or keytool output.
           # Check the store independently of the alias so failures are actionable.
-          HEADER="$(od -An -tx1 -N4 "$STORE" | tr -d '[:space:]')"
-          case "$HEADER" in
-            feedfeed) ;;
-            3082*|3081*) ;;
-            *) echo "::error::Decoded KEYSTORE_BASE64 does not look like a JKS or PKCS12 keystore. Verify the secret contains base64 of the original binary keystore, not a file path or text."; exit 1 ;;
-          esac
+          # Let keytool detect the actual keystore format. PKCS12 DER headers
+          # vary in length; checking only a few magic bytes can reject valid files.
           if ! keytool -list -keystore "$STORE" -storepass "$TERMULSCAN_KEYSTORE_PASSWORD" > /dev/null 2>&1; then
-            echo "::error::Keystore could not be opened with KEY_STORE_PASSWORD. Check that the original binary keystore and its store password match; no secrets have been printed."
+            echo "::error::Keystore cannot be opened by keytool. KEYSTORE_BASE64 may contain the wrong data, or KEY_STORE_PASSWORD may not match the original keystore. No secret values are displayed."
             exit 1
           fi
           if ! keytool -list -keystore "$STORE" -storepass "$TERMULSCAN_KEYSTORE_PASSWORD" -alias "$TERMULSCAN_KEY_ALIAS" > /dev/null 2>&1; then
