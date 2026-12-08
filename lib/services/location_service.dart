@@ -13,12 +13,12 @@ class LocationService {
 
   static ({double? lat, double? lng, String? address})? _cachedLocation;
   static DateTime? _cacheTime;
-  // Diperpendek dari 30 detik ke 8 detik atas permintaan — cache 30 detik
+  // Cache koordinat sementara: 8 detik, bukan 30 detik
   // terlalu lama untuk skenario user berpindah lokasi cepat antar scan,
   // bisa nempelin koordinat/alamat basi ke entry yang sebenarnya beda titik.
   static const _cacheDuration = Duration(seconds: 8);
   static const _addressCacheCapacity = 100;
-  static const _addressGridMeters = 10.0;
+  static const _addressGridMeters = 1.0;
   final Map<String, String> _addressCache = {};
   final List<String> _addressCacheOrder = [];
   final Map<String, Future<String?>> _inFlightGeocodes = {};
@@ -140,7 +140,7 @@ class LocationService {
     return request;
   }
 
-  /// A 10 m grid in metres. Longitude cells scale with latitude so the
+  /// A 1 m grid in metres. Longitude cells scale with latitude so the
   /// cache remains approximately square outside the equator.
   String _addressKey(double lat, double lng) {
     const metresPerDegreeLatitude = 111320.0;
