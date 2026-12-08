@@ -996,13 +996,30 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
         }
         return;
       }
+      // Gunakan resolver alamat yang sama dengan proses simpan. Jika layanan
+      // online lambat, preview tetap tampil dengan koordinat yang tersedia.
+      String? previewAddress;
+      if (!widget.isGallery && coords?.lat != null && coords?.lng != null) {
+        try {
+          previewAddress = await LocationService().reverseGeocode(
+            coords!.lat!,
+            coords.lng!,
+            accuracy: coords.accuracy,
+          ).timeout(const Duration(milliseconds: 1500));
+        } catch (error) {
+          debugPrint('Alamat preview belum tersedia: $error');
+        }
+      }
+      if (!mounted) return;
       temporaryPath = '${widget.imagePath}.preview_wm_${DateTime.now().microsecondsSinceEpoch}.jpg';
       final lines = <String>[
         '${widget.isGallery ? 'WAKTU IMPOR' : 'WAKTU'}: ${DateFormat('yyyy-MM-dd HH:mm:ss').format(widget.capturedAt!)}',
         if (widget.isGallery) 'SUMBER: FOTO GALERI',
         if (coords?.lat != null && coords?.lng != null)
           'GPS: ${coords!.lat!.toStringAsFixed(6)}, ${coords.lng!.toStringAsFixed(6)}',
-        // Alamat final dapat muncul setelah reverse geocoding saat penyimpanan.
+        if (previewAddress != null && previewAddress.trim().isNotEmpty)
+          'ALAMAT: $previewAddress',
+        // Alamat mungkin belum tersedia saat pratinjau; simpan mencoba lagi.
         if (!widget.isGallery && (coords?.lat == null || coords?.lng == null))
           'ALAMAT: Lokasi tidak tersedia',
         if (widget.barcode != null && widget.barcode!.isNotEmpty)
