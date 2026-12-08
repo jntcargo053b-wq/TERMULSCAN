@@ -167,6 +167,10 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
         }
       }
 
+      // Mulai mencari GPS sebelum kamera dibuka, tanpa menahan UI kamera.
+      // Hasil ini menjadi cadangan jika refresh setelah foto belum mendapat fix.
+      final preCameraCoordsFuture = _loc.getCoordinatesOnly();
+
       final availableStorage = await _storage.getAvailableStorageBytes();
       if (availableStorage != null && availableStorage < 100 * 1024 * 1024) {
         _showError('Penyimpanan hampir penuh. Kosongkan ruang sebelum mengambil foto.');
@@ -205,7 +209,13 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
       // GPS dimulai paralel dengan pratinjau agar tidak menambah waktu tunggu
       // setelah pengguna menekan tombol konfirmasi.
       final capturedAt = DateTime.now();
-      final coordsFuture = _loc.getCoordinatesOnly();
+      // Ambil ulang setelah kamera selesai agar koordinat mengikuti waktu foto.
+      // Jika refresh gagal, gunakan fix yang sudah didapat saat kamera dibuka.
+      final coordsFuture = (() async {
+        final fresh = await _loc.getCoordinatesOnly();
+        if (fresh.lat != null && fresh.lng != null) return fresh;
+        return preCameraCoordsFuture;
+      })();
 
       HapticFeedback.mediumImpact();
       captureStage = 'menampilkan pratinjau foto';
