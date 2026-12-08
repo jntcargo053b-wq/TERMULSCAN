@@ -225,11 +225,17 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
             isFallback: false,
           ),
         );
-        if (fresh.lat != null && fresh.lng != null) return fresh;
-        return preCameraCoordsFuture.timeout(
+        final earlier = await preCameraCoordsFuture.timeout(
           const Duration(seconds: 2),
           onTimeout: () => fresh,
         );
+        if (fresh.lat == null || fresh.lng == null) return earlier;
+        if (earlier.lat == null || earlier.lng == null) return fresh;
+        // Dua permintaan dapat mengembalikan cache provider yang berbeda.
+        // Pilih titik lebih baru, bukan sekadar hasil permintaan terakhir.
+        final freshAge = fresh.ageMillis ?? 999999999;
+        final earlierAge = earlier.ageMillis ?? 999999999;
+        return earlierAge < freshAge ? earlier : fresh;
       })();
 
       HapticFeedback.mediumImpact();
