@@ -224,7 +224,17 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
             provider: null,
             isFallback: false,
           ),
-        );
+        ).catchError((Object error) {
+          debugPrint('Refresh GPS setelah kamera gagal: $error');
+          return (
+            lat: null,
+            lng: null,
+            accuracy: null,
+            ageMillis: null,
+            provider: null,
+            isFallback: false,
+          );
+        });
         final earlier = await preCameraCoordsFuture.timeout(
           const Duration(seconds: 2),
           onTimeout: () => fresh,
