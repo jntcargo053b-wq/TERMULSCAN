@@ -210,6 +210,10 @@ class LocationService {
       }
       addPart(addr['hamlet'] ?? addr['neighbourhood'] ?? addr['quarter']);
       addPart(addr['village'] ?? addr['suburb'] ?? addr['city_district']);
+      // Di Indonesia OSM kadang menaruh kecamatan pada city_district,
+      // sedangkan suburb dipakai untuk kelurahan. Jangan hilangkan salah
+      // satunya hanya karena field village tersedia.
+      addPart(addr['city_district']);
       addPart(addr['subdistrict'] ?? addr['district'] ?? addr['municipality']);
       addPart(addr['city'] ?? addr['town'] ?? addr['regency'] ?? addr['county']);
       addPart(addr['state']);
