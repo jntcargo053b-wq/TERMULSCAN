@@ -75,7 +75,7 @@ class MainActivity : FlutterActivity() {
 
         fun isUsable(loc: Location?): Boolean {
             return loc != null &&
-                ageMillis(loc) <= 10_000L &&
+                ageMillis(loc) <= 30_000L &&
                 loc.latitude.isFinite() && loc.longitude.isFinite()
         }
 
@@ -103,14 +103,10 @@ class MainActivity : FlutterActivity() {
                 .thenBy { ageMillis(it) }
         )
 
-        // Cache hanya boleh dipakai langsung bila sangat baru DAN akurasinya
-        // diketahui. Cache kasar tidak pernah disamarkan sebagai fix presisi.
-        if (cachedBest != null &&
-            ageMillis(cachedBest) <= 3_000L &&
-            cachedBest.hasAccuracy() &&
-            cachedBest.accuracy in 0.1f..50f
-        ) {
-            result.success(locationMap(cachedBest, false))
+        // GPS light: tampilkan koordinat terakhir yang masih baru tanpa
+        // menunggu akurasi tertentu. Akurasi tetap dikirim sebagai metadata.
+        if (cachedBest != null) {
+            result.success(locationMap(cachedBest, ageMillis(cachedBest) > 3_000L))
             return
         }
 
@@ -162,22 +158,9 @@ class MainActivity : FlutterActivity() {
                     bestFresh = location
                 }
 
-                val best = bestFresh ?: return
-                val accuracy = if (best.hasAccuracy() && best.accuracy > 0f)
-                    best.accuracy else Float.MAX_VALUE
-
-                // Fix sangat baik: selesaikan segera. Fix cukup baik: beri
-                // waktu singkat untuk provider lain memperbaiki hasilnya.
-                if (accuracy <= 25f) {
-                    finish(best, false)
-                } else if (accuracy <= 60f && refinementRunnable == null) {
-                    refinementRunnable = Runnable {
-                        finish(bestFresh, false)
-                    }.also { handler.postDelayed(it, 1_200L) }
-                } else if (refinementRunnable == null) {
-                    // Fix pertama belum cukup akurat; tetap dengarkan update
-                    // berikutnya sampai batas waktu global.
-                }
+                // Fix pertama langsung digunakan. Jangan menahan hasil hanya
+                // karena akurasi masih di atas 25/60 meter.
+                finish(bestFresh, false)
             }
 
             override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
