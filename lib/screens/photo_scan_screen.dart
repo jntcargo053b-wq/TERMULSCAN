@@ -214,7 +214,7 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
       final coordsFuture = (() async {
         // Batasi refresh agar tidak membuat preview/simpan menunggu terlalu lama.
         // Prewarm sudah berjalan sebelum kamera dibuka.
-        final fresh = await _loc.getCoordinatesOnly().timeout(
+        final fresh = await _loc.getCoordinatesOnly(forceFresh: true).timeout(
           const Duration(seconds: 5),
           onTimeout: () => (
             lat: null,
