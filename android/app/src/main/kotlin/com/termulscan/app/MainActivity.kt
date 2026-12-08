@@ -98,8 +98,12 @@ class MainActivity : FlutterActivity() {
         } catch (_: SecurityException) { null }
 
         val cachedCandidates = listOfNotNull(gpsLast, netLast).filter(::isUsable)
+        // Utamakan titik paling baru; akurasi hanya metadata/pembanding
+        // jika umur kedua titik hampir sama. Hindari memilih GPS lama
+        // hanya karena angka akurasinya lebih kecil.
         val cachedBest = cachedCandidates.minWithOrNull(
-            compareBy<Location> { if (it.hasAccuracy() && it.accuracy > 0f) it.accuracy else Float.MAX_VALUE }
+            compareBy<Location> { ageMillis(it) / 2_000L }
+                .thenBy { if (it.hasAccuracy() && it.accuracy > 0f) it.accuracy else Float.MAX_VALUE }
                 .thenBy { ageMillis(it) }
         )
 
