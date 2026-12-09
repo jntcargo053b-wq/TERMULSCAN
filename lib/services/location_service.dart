@@ -209,12 +209,14 @@ class LocationService {
             addr['residential']);
       }
       addPart(addr['hamlet'] ?? addr['neighbourhood'] ?? addr['quarter']);
-      addPart(addr['village'] ?? addr['suburb'] ?? addr['city_district']);
-      // Di Indonesia OSM kadang menaruh kecamatan pada city_district,
-      // sedangkan suburb dipakai untuk kelurahan. Jangan hilangkan salah
-      // satunya hanya karena field village tersedia.
-      addPart(addr['city_district']);
-      addPart(addr['subdistrict'] ?? addr['district'] ?? addr['municipality']);
+      // village/suburb mewakili desa atau kelurahan pada banyak data OSM.
+      // city_district dapat berarti kecamatan, tetapi juga bisa merupakan
+      // pembagian kota yang berbeda. Jangan otomatis menambahkannya setelah
+      // kelurahan: ini pernah menghasilkan kecamatan salah di watermark.
+      addPart(addr['village'] ?? addr['suburb']);
+      // Gunakan subdistrict bila eksplisit tersedia. Field district atau
+      // municipality tidak selalu setara kecamatan di setiap daerah.
+      addPart(addr['subdistrict']);
       addPart(addr['city'] ?? addr['town'] ?? addr['regency'] ?? addr['county']);
       addPart(addr['state']);
       addPart(addr['postcode']);
