@@ -4,12 +4,29 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
+typedef LocationFix = ({
+  double? lat,
+  double? lng,
+  double? accuracy,
+  int? ageMillis,
+  String? provider,
+  bool isFallback,
+});
+
 class LocationService {
   static final _instance = LocationService._();
   factory LocationService() => _instance;
   LocationService._();
 
   static const _channel = MethodChannel('com.termulscan.app/location');
+  static const LocationFix unavailableFix = (
+    lat: null,
+    lng: null,
+    accuracy: null,
+    ageMillis: null,
+    provider: null,
+    isFallback: false,
+  );
 
   static ({double? lat, double? lng, String? address})? _cachedLocation;
   static DateTime? _cacheTime;
@@ -19,24 +36,37 @@ class LocationService {
   static const _cacheDuration = Duration(seconds: 8);
   static const _addressCacheCapacity = 100;
   static const _addressGridMeters = 1.0;
+  static const _maxHouseNumberDistanceMeters = 15.0;
   final Map<String, String> _addressCache = {};
   final List<String> _addressCacheOrder = [];
   final Map<String, Future<String?>> _inFlightGeocodes = {};
 
-  Future<({double? lat, double? lng, double? accuracy, int? ageMillis, String? provider, bool isFallback})> getCoordinatesOnly({bool forceFresh = false}) async {
+  Future<LocationFix> getCoordinatesOnly({bool forceFresh = false}) async {
     try {
-      final result = await _channel.invokeMethod<Map>('getLocation', {'forceFresh': forceFresh});
-      if (result == null) return (lat: null, lng: null, accuracy: null, ageMillis: null, provider: null, isFallback: false);
-      final lat = (result['lat'] as num?)?.toDouble();
-      final lng = (result['lng'] as num?)?.toDouble();
-      final accuracy = (result['accuracy'] as num?)?.toDouble();
-      final ageMillis = (result['ageMillis'] as num?)?.toInt();
-      final provider = result['provider']?.toString();
-      final isFallback = result['isFallback'] == true;
-      return (lat: lat, lng: lng, accuracy: accuracy, ageMillis: ageMillis, provider: provider, isFallback: isFallback);
-    } catch (e) {
-      return (lat: null, lng: null, accuracy: null, ageMillis: null, provider: null, isFallback: false);
+      final result = await _channel.invokeMethod<Map>(
+        'getLocation',
+        {'forceFresh': forceFresh},
+      );
+      if (result == null) return unavailableFix;
+      return (
+        lat: (result['lat'] as num?)?.toDouble(),
+        lng: (result['lng'] as num?)?.toDouble(),
+        accuracy: (result['accuracy'] as num?)?.toDouble(),
+        ageMillis: (result['ageMillis'] as num?)?.toInt(),
+        provider: result['provider']?.toString(),
+        isFallback: result['isFallback'] == true,
+      );
+    } catch (_) {
+      return unavailableFix;
     }
+  }
+
+  Future<LocationFix> getCaptureCoordinates() async {
+    final fresh = await getCoordinatesOnly(forceFresh: true).timeout(
+      const Duration(seconds: 5),
+      onTimeout: () => unavailableFix,
+    );
+    return fresh.isFallback ? unavailableFix : fresh;
   }
 
   Future<({double? lat, double? lng, String? address})> getLocation({
@@ -171,6 +201,29 @@ class LocationService {
     _addressCacheOrder.add(key);
   }
 
+  bool _isNearbyAddress(
+    Map<String, dynamic> match,
+    double latitude,
+    double longitude,
+  ) {
+    if (match['addresstype'] != 'house' && match['category'] != 'building') {
+      return false;
+    }
+    final matchLat = double.tryParse(match['lat'].toString());
+    final matchLng = double.tryParse(match['lon'].toString());
+    if (matchLat == null || matchLng == null ||
+        !matchLat.isFinite || !matchLng.isFinite) {
+      return false;
+    }
+
+    // Pendekatan jarak lokal cukup untuk ambang beberapa meter.
+    const metresPerDegree = 111320.0;
+    final north = (matchLat - latitude) * metresPerDegree;
+    final east = (matchLng - longitude) * metresPerDegree *
+        math.cos(latitude * math.pi / 180);
+    return math.sqrt(north * north + east * east) <= _maxHouseNumberDistanceMeters;
+  }
+
   Future<String?> _doReverseGeocode(double lat, double lng, {double? accuracy}) async {
     try {
       // Akurasi adalah metadata kualitas fix, bukan alasan untuk menggeser
@@ -180,14 +233,14 @@ class LocationService {
       const zoom = 18;
       final uri = Uri.parse(
         'https://nominatim.openstreetmap.org/reverse'
-        '?lat=$lat&lon=$lng&format=json&addressdetails=1&zoom=$zoom',
+        '?lat=$lat&lon=$lng&format=jsonv2&addressdetails=1&zoom=$zoom',
       );
       final response = await http.get(uri, headers: {
-        'User-Agent': 'TERMULScan/1.0 (https://github.com/termulscan/termulscan)',
+        'User-Agent': 'TERMULScan/1.0 (https://github.com/jntcargo053b-wq/TERMULSCAN)',
         'Accept-Language': 'id',
       }).timeout(const Duration(seconds: 5));
       if (response.statusCode != 200) return null;
-      final data = json.decode(response.body);
+      final data = json.decode(response.body) as Map<String, dynamic>;
       final addr = data['address'];
       if (addr == null) return null;
       // Pertahankan komponen jalan, dusun/lingkungan, desa/kelurahan,
@@ -201,12 +254,16 @@ class LocationService {
         if (cleaned.isEmpty) return;
         if (seen.add(cleaned.toLowerCase())) parts.add(cleaned);
       }
-      addPart(addr['house_number'] != null && addr['road'] != null
-          ? "${addr['road']} No. ${addr['house_number']}"
-          : null);
-      if (parts.isEmpty) {
-        addPart(addr['road'] ?? addr['pedestrian'] ?? addr['path'] ??
-            addr['residential']);
+      final road = addr['road'] ?? addr['pedestrian'] ?? addr['path'] ??
+          addr['residential'];
+      final houseNumber = addr['house_number'];
+      // Nominatim dapat memilih POI terdekat dan mengembalikan nomor milik
+      // POI tersebut. Nomor hanya dipakai jika hasilnya alamat/bangunan dekat.
+      if (road is String && houseNumber is String &&
+          houseNumber.trim().isNotEmpty && _isNearbyAddress(data, lat, lng)) {
+        addPart('$road No. ${houseNumber.trim()}');
+      } else {
+        addPart(road);
       }
       addPart(addr['hamlet'] ?? addr['neighbourhood'] ?? addr['quarter']);
       // village/suburb mewakili desa atau kelurahan pada banyak data OSM.
@@ -220,7 +277,15 @@ class LocationService {
       addPart(addr['city'] ?? addr['town'] ?? addr['regency'] ?? addr['county']);
       addPart(addr['state']);
       addPart(addr['postcode']);
-      return parts.isNotEmpty ? parts.join(', ') : data['display_name'];
+      if (parts.isNotEmpty) return parts.join(', ');
+
+      // display_name bisa berisi kecamatan yang sudah disaring di atas.
+      // Pakai cadangan ini hanya jika alamat diketahui berada di luar Indonesia.
+      final countryCode = (addr['country_code'] as String?)?.trim().toLowerCase();
+      if (countryCode == null || countryCode.isEmpty || countryCode == 'id') {
+        return null;
+      }
+      return data['display_name'] as String?;
     } catch (e) {
       return null;
     }
