@@ -130,6 +130,7 @@ jobs:
           cp "$APK" "$RELEASE_APK"
           gh release create "$TAG" "$RELEASE_APK" \
             --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
             --prerelease --latest=false \
             --title "TERMULScan Test Build ${GITHUB_RUN_NUMBER} (vc${VERSION_CODE})" \
             --notes "Test APK from commit ${GITHUB_SHA}, signed with the repository testing key. Android versionCode ${VERSION_CODE}. Compatible with earlier test builds signed with the same key."
