@@ -767,8 +767,14 @@ class StorageService {
   ) =>
       _setPhotoTaskFieldsAndPersist(entryId, {field: value});
 
-  Future<void> markPhotoTaskWatermarkCompleted(String entryId) =>
-      _setPhotoTaskFieldAndPersist(entryId, 'watermarkCompleted', true);
+  Future<void> markPhotoTaskWatermarkCompleted(
+    String entryId, {
+    bool addressResolved = false,
+  }) =>
+      _setPhotoTaskFieldsAndPersist(entryId, {
+        'watermarkCompleted': true,
+        if (addressResolved) 'addressResolved': true,
+      });
 
   Future<void> markPhotoTaskAddressResolved(String entryId) =>
       _setPhotoTaskFieldAndPersist(entryId, 'addressResolved', true);

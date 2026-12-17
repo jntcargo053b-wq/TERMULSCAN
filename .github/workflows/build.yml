@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+    inputs:
+      version_code:
+        description: Android versionCode untuk APK uji
+        type: string
+        default: '8'
+        required: true
 
 permissions:
   contents: write
@@ -18,6 +24,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      VERSION_CODE: ${{ inputs.version_code || '8' }}
 
     steps:
       - name: Checkout
@@ -83,10 +91,16 @@ jobs:
       # fixed debug/testing keystore when no production keystore is supplied.
       # This build deliberately does not access production signing secrets.
       - name: Build APK without production signing
-        run: flutter build apk --release --build-number=3
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VERSION_CODE" =~ ^[1-9][0-9]{0,9}$ ]] && ((VERSION_CODE <= 2100000000)) || {
+            echo "::error::Enter a valid Android versionCode."
+            exit 1
+          }
+          flutter build apk --release --build-number="$VERSION_CODE"
 
-      - name: Verify APK is present and signed
-        if: github.event_name != 'pull_request'
+      - name: Verify APK identity, signature and Flutter libraries
         shell: bash
         run: |
           set -euo pipefail
@@ -96,7 +110,13 @@ jobs:
           APKSIGNER="$(find "$SDK_ROOT/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
           test -n "$APKSIGNER"
           "$APKSIGNER" verify --verbose "$APK"
-          echo "APK valid. It is not signed with the production certificate."
+          "$(dirname "$APKSIGNER")/aapt" dump badging "$APK" > "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "package: name='com.termulscan.app' versionCode='$VERSION_CODE'" "$RUNNER_TEMP/apk-badging.txt"
+          for abi in armeabi-v7a arm64-v8a x86_64; do
+            for library in libapp.so libflutter.so; do
+              unzip -t "$APK" "lib/$abi/$library"
+            done
+          done
 
       - name: Publish APK to GitHub Release
         if: github.event_name != 'pull_request'
@@ -106,9 +126,10 @@ jobs:
           set -euo pipefail
           TAG="termulscan-test-${GITHUB_RUN_NUMBER}"
           APK="build/app/outputs/flutter-apk/app-release.apk"
-          RELEASE_APK="build/app/outputs/flutter-apk/TERMULSCAN-test-vc3-${GITHUB_RUN_NUMBER}.apk"
+          RELEASE_APK="build/app/outputs/flutter-apk/TERMULSCAN-test-vc${VERSION_CODE}-${GITHUB_RUN_NUMBER}.apk"
           cp "$APK" "$RELEASE_APK"
           gh release create "$TAG" "$RELEASE_APK" \
             --repo "$GITHUB_REPOSITORY" \
-            --title "TERMULScan Test Build ${GITHUB_RUN_NUMBER} (vc3)" \
-            --notes "TEST ONLY: APK built from commit ${GITHUB_SHA} with repository testing key, Android versionCode 3. NOT signed with the installed app production certificate. Do NOT uninstall TERMULScan 1.0.1 or clear its data to install this test APK. Production signing will be restored separately."
+            --prerelease --latest=false \
+            --title "TERMULScan Test Build ${GITHUB_RUN_NUMBER} (vc${VERSION_CODE})" \
+            --notes "Test APK from commit ${GITHUB_SHA}, signed with the repository testing key. Android versionCode ${VERSION_CODE}. Compatible with earlier test builds signed with the same key."

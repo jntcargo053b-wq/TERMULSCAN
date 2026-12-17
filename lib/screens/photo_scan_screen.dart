@@ -11,6 +11,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../models/scan_entry.dart';
 import '../services/location_service.dart';
+import '../services/photo_task_recovery_service.dart';
 import '../services/storage_service.dart';
 import '../services/watermark_service.dart';
 import '../services/receipt_ocr_service.dart';
@@ -38,15 +39,10 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
 
   bool _isSaving = false;
   int _photoCount = 0;
-  bool _locationGranted = false;
 
   /// Barcode yang akan dicantumkan di watermark.
   /// Diisi dari widget.initialBarcode (bisa null).
   String? _barcode;
-
-  /// Antrian burn watermark — FIFO chained Future. Lihat penjelasan di
-  /// _burnWatermark kenapa pola ini dipakai (bukan single Completer lock).
-  Future<void> _burnQueue = Future.value();
 
   @override
   void initState() {
@@ -64,22 +60,17 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
     }
   }
 
-  @override
-  void dispose() {
-    super.dispose();
-  }
-
   // ============================================================================
   // Izin
   // ============================================================================
 
-  Future<void> _checkLocationPermission() async {
-    final status = await Permission.location.status;
-    if (!status.isGranted) {
-      final result = await Permission.location.request();
-      if (mounted) setState(() => _locationGranted = result.isGranted);
-    } else {
-      if (mounted) setState(() => _locationGranted = true);
+  Future<bool> _requestLocationPermission() async {
+    try {
+      if (await Permission.location.isGranted) return true;
+      return (await Permission.location.request()).isGranted;
+    } catch (error) {
+      debugPrint('Izin lokasi tidak tersedia: $error');
+      return false;
     }
   }
 
@@ -152,24 +143,16 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
   // ============================================================================
 
   Future<void> _takePhoto() async {
-    if (_isSaving) return;
-    await _settingsReady;
-    if (mounted) setState(() => _isSaving = true);
+    if (!mounted || _isSaving) return;
+    setState(() => _isSaving = true);
 
-    var captureStage = 'memeriksa izin lokasi';
+    var captureStage = 'menyiapkan kamera';
     String? cameraTempPath;
     try {
-      if (!_locationGranted) {
-        await _checkLocationPermission();
-        if (!_locationGranted) {
-          _showError('Izin lokasi diperlukan untuk menandai foto');
-          return;
-        }
-      }
-
-      // Mulai mencari GPS sebelum kamera dibuka, tanpa menahan UI kamera.
-      // Hasil ini menjadi cadangan jika refresh setelah foto belum mendapat fix.
-      final preCameraCoordsFuture = _loc.getCoordinatesOnly();
+      await _settingsReady;
+      if (!mounted) return;
+      final locationGranted = await _requestLocationPermission();
+      if (!mounted) return;
 
       final availableStorage = await _storage.getAvailableStorageBytes();
       if (availableStorage != null && availableStorage < 100 * 1024 * 1024) {
@@ -194,6 +177,9 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
       }
 
       captureStage = 'membuka kamera';
+      // Pemanasan berjalan paralel dengan kamera; hasilnya tidak dipakai untuk foto.
+      if (!mounted) return;
+      if (locationGranted) unawaited(_loc.getCoordinatesOnly());
       final xfile = await _picker.pickImage(
         source: ImageSource.camera,
         // POD evidence must keep AWB/label text legible after watermarking.
@@ -204,49 +190,15 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
       );
       if (xfile == null) return;
       cameraTempPath = xfile.path;
+      if (!mounted) return;
 
       // Catat waktu sedekat mungkin dengan saat kamera mengembalikan foto.
       // GPS dimulai paralel dengan pratinjau agar tidak menambah waktu tunggu
       // setelah pengguna menekan tombol konfirmasi.
       final capturedAt = DateTime.now();
-      // Ambil ulang setelah kamera selesai agar koordinat mengikuti waktu foto.
-      // Jika refresh gagal, gunakan fix yang sudah didapat saat kamera dibuka.
-      final coordsFuture = (() async {
-        // Batasi refresh agar tidak membuat preview/simpan menunggu terlalu lama.
-        // Prewarm sudah berjalan sebelum kamera dibuka.
-        final fresh = await _loc.getCoordinatesOnly(forceFresh: true).timeout(
-          const Duration(seconds: 5),
-          onTimeout: () => (
-            lat: null,
-            lng: null,
-            accuracy: null,
-            ageMillis: null,
-            provider: null,
-            isFallback: false,
-          ),
-        ).catchError((Object error) {
-          debugPrint('Refresh GPS setelah kamera gagal: $error');
-          return (
-            lat: null,
-            lng: null,
-            accuracy: null,
-            ageMillis: null,
-            provider: null,
-            isFallback: false,
-          );
-        });
-        final earlier = await preCameraCoordsFuture.timeout(
-          const Duration(seconds: 2),
-          onTimeout: () => fresh,
-        );
-        if (fresh.lat == null || fresh.lng == null) return earlier;
-        if (earlier.lat == null || earlier.lng == null) return fresh;
-        // Dua permintaan dapat mengembalikan cache provider yang berbeda.
-        // Pilih titik lebih baru, bukan sekadar hasil permintaan terakhir.
-        final freshAge = fresh.ageMillis ?? 999999999;
-        final earlierAge = earlier.ageMillis ?? 999999999;
-        return earlierAge < freshAge ? earlier : fresh;
-      })();
+      final coordsFuture = locationGranted
+          ? _loc.getCaptureCoordinates()
+          : Future.value(LocationService.unavailableFix);
 
       HapticFeedback.mediumImpact();
       captureStage = 'menampilkan pratinjau foto';
@@ -283,13 +235,13 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
   // ============================================================================
 
   Future<void> _pickFromGallery() async {
-    if (_isSaving) return;
-    await _settingsReady;
-    if (mounted) setState(() => _isSaving = true);
+    if (!mounted || _isSaving) return;
+    setState(() => _isSaving = true);
+    String? galleryTempPath;
 
     try {
-      // Foto galeri tidak menggunakan lokasi perangkat saat impor.
-
+      await _settingsReady;
+      if (!mounted) return;
       final availableStorage = await _storage.getAvailableStorageBytes();
       if (availableStorage != null && availableStorage < 100 * 1024 * 1024) {
         _showError('Penyimpanan hampir penuh. Kosongkan ruang sebelum mengambil foto.');
@@ -312,6 +264,7 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
         );
       }
 
+      if (!mounted) return;
       final xfile = await _picker.pickImage(
         source: ImageSource.gallery,
         // Keep enough source detail for barcode/OCR and POD label inspection.
@@ -319,6 +272,8 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
         imageQuality: 85,
       );
       if (xfile == null) return;
+      galleryTempPath = xfile.path;
+      if (!mounted) return;
 
       // Jika workflow berasal dari scanner, AWB awal adalah sumber kebenaran.
       // Jangan biarkan barcode lain dari foto galeri mengganti AWB yang sedang
@@ -395,6 +350,7 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
         }
       }
 
+      if (!mounted) return;
       // Pakai satu timestamp impor untuk preview dan watermark tersimpan.
       final importedAt = DateTime.now();
       final confirmed = await _showPreviewAndConfirm(
@@ -402,11 +358,7 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
         capturedAt: importedAt,
         isGallery: true,
       );
-      if (!mounted) return;
-      if (!confirmed) {
-        _deleteTempFile(xfile.path);
-        return;
-      }
+      if (!mounted || !confirmed) return;
 
       final entry = await _savePhotoWithCaptureLocation(
         xfile.path,
@@ -417,6 +369,7 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
     } catch (e) {
       if (mounted) _showError('Gagal memilih foto: $e');
     } finally {
+      if (galleryTempPath != null) _deleteTempFile(galleryTempPath);
       if (mounted) setState(() => _isSaving = false);
     }
   }
@@ -427,7 +380,7 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
     String sourcePath, {
     required bool isGallery,
     DateTime? capturedAt,
-    Future<({double? lat, double? lng, double? accuracy, int? ageMillis, String? provider, bool isFallback})>? captureCoordsFuture,
+    Future<LocationFix>? captureCoordsFuture,
     void Function(String stage)? onStageChanged,
   }) async {
     // Untuk kamera, waktu shutter sudah diberikan dari _takePhoto.
@@ -447,28 +400,14 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
       // menggagalkan foto yang sudah disalin ke penyimpanan aplikasi.
       final captureCoords = isGallery
           ? null
-          : await (captureCoordsFuture ?? _loc.getCoordinatesOnly())
+          : await (captureCoordsFuture ?? _loc.getCaptureCoordinates())
               .timeout(
                 const Duration(seconds: 12),
-                onTimeout: () => (
-                  lat: null,
-                  lng: null,
-                  accuracy: null,
-                  ageMillis: null,
-                  provider: null,
-                  isFallback: false,
-                ),
+                onTimeout: () => LocationService.unavailableFix,
               )
               .catchError((Object error) {
                 debugPrint('GPS simpan foto gagal: $error');
-                return (
-                  lat: null,
-                  lng: null,
-                  accuracy: null,
-                  ageMillis: null,
-                  provider: null,
-                  isFallback: false,
-                );
+                return LocationService.unavailableFix;
               });
 
       // Persist the history entry and recovery task BEFORE burning the
@@ -498,66 +437,8 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
         allowFreshLocation: !isGallery,
       );
 
-      String locationText = isGallery
-          ? ''
-          : (captureCoords!.lat == null || captureCoords.lng == null
-              ? 'Lokasi tidak tersedia'
-              : '');
-      bool addressResolved = false;
-      onStageChanged?.call('mencari alamat GPS');
-      if (!isGallery && captureCoords!.lat != null && captureCoords.lng != null) {
-        try {
-          final address = await _loc
-              .reverseGeocode(
-                captureCoords.lat!,
-                captureCoords.lng!,
-                accuracy: captureCoords.accuracy,
-              )
-              // Alamat hanya pelengkap; jangan menahan proses watermark terlalu lama.
-              .timeout(const Duration(milliseconds: 1500), onTimeout: () => null);
-          if (address != null && address.trim().isNotEmpty) {
-            locationText = address.trim();
-            addressResolved = true;
-            await _storage.update(entry.copyWith(locationName: locationText));
-          }
-        } catch (e) {
-          debugPrint('Reverse geocode capture gagal: $e');
-        }
-      }
-
-      try {
-        onStageChanged?.call('membuat watermark foto');
-        await _burnWatermark(
-          sourcePath: savedPath,
-          destPath: savedPath,
-          timestamp: photoCapturedAt,
-          latitude: captureCoords?.lat,
-          longitude: captureCoords?.lng,
-          locationText: locationText,
-          barcode: _barcode,
-          isGallery: isGallery,
-        );
-      } catch (_) {
-        // Keep the entry + recovery task. The raw file is intentionally kept
-        // so PhotoTaskRecoveryService can retry after the next app start.
-        rethrow;
-      }
-
-      // Watermark sudah berhasil. Task hanya boleh dihapus bila alamat juga
-      // sudah berhasil; jika geocoding gagal, recovery akan retry alamat
-      // menggunakan koordinat capture yang tersimpan tanpa menggeser lokasi.
-      onStageChanged?.call('menyelesaikan status penyimpanan foto');
-      await _storage.markPhotoTaskWatermarkCompleted(entry.id);
-      if (addressResolved) {
-        await _storage.markPhotoTaskAddressResolved(entry.id);
-        try {
-          await _storage.markPhotoTaskCompleted(entry.id);
-        } catch (e) {
-          // Jika persist status gagal, task tetap pending dan aman untuk di-retry
-          // pada startup berikutnya. Jangan menganggap penyimpanan foto gagal.
-          debugPrint('Gagal menandai photo task selesai: $e');
-        }
-      }
+      onStageChanged?.call('memproses alamat dan watermark foto');
+      await PhotoTaskRecoveryService.instance.processEntry(entry.id);
 
       return await _storage.getEntry(entry.id) ?? entry;
     } catch (_) {
@@ -598,90 +479,6 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
   }
 
   // ============================================================================
-  // Watermark dengan antrian FIFO
-  // ============================================================================
-
-  /// Membakar watermark, diserialisasi lewat [_burnQueue] via chained Future
-  /// (bukan single Completer lock — pola itu bocor kalau ada 3+ pemanggil
-  /// bersamaan). Setiap panggilan mengembalikan Future terpisah yang
-  /// resolve/error sesuai hasil burn PANGGILAN INI SAJA; kegagalan satu burn
-  /// tidak menghentikan antrian burn lain di belakangnya.
-  Future<void> _burnWatermark({
-    required String sourcePath,
-    required String destPath,
-    required DateTime timestamp,
-    required String locationText,
-    double? latitude,
-    double? longitude,
-    String? barcode,
-    bool isGallery = false,
-  }) {
-    final completer = Completer<void>();
-    _burnQueue = _burnQueue.then((_) async {
-      try {
-        if (!File(sourcePath).existsSync()) {
-          // JANGAN fallback ke file publik yang sudah ber-watermark — akan
-          // menumpuk watermark baru di atas watermark lama.
-          throw Exception(
-              'File sumber watermark tidak ditemukan: $sourcePath (raw copy hilang)');
-        }
-
-        Uint8List? logoBytes;
-        if (_wmSettings.hasLogo) {
-          final logoFile = File(_wmSettings.logoPath!);
-          if (await logoFile.exists()) {
-            final length = await logoFile.length();
-            // Hindari menahan asset logo multi-MB di setiap item queue.
-            if (length <= 512 * 1024) {
-              logoBytes = await logoFile.readAsBytes();
-            }
-          }
-        }
-
-        final lines = <String>[
-          '${isGallery ? 'WAKTU IMPOR' : 'WAKTU'}: ${DateFormat('yyyy-MM-dd HH:mm:ss').format(timestamp)}',
-          if (isGallery) 'SUMBER: FOTO GALERI',
-          if (latitude != null && longitude != null)
-            'GPS: ${latitude.toStringAsFixed(6)}, ${longitude.toStringAsFixed(6)}',
-          if (locationText.trim().isNotEmpty) 'ALAMAT: ${locationText.trim()}',
-          if (barcode != null && barcode.isNotEmpty) 'AWB: $barcode',
-          if (_wmSettings.operatorName.trim().isNotEmpty)
-            'Operator: ${_wmSettings.operatorName.trim()}',
-          if (_wmSettings.watermarkStyle == 'timemark' && _wmSettings.customText.trim().isNotEmpty)
-            'CUSTOM_TEXT: ${_wmSettings.customText.trim()}',
-        ];
-
-        await WatermarkService.burn(
-          sourcePath: sourcePath,
-          destPath: destPath,
-          lines: lines,
-          logoBytes: logoBytes,
-          style: _wmSettings.watermarkStyle,
-          position: _wmSettings.watermarkPosition,
-        );
-
-        if (!completer.isCompleted) completer.complete();
-      } catch (e, st) {
-        debugPrint('Watermark error: $e\n$st');
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              backgroundColor: AppTheme.error,
-              duration: const Duration(seconds: 3),
-              content: Text('⚠️ Gagal menandai watermark: $e'),
-            ),
-          );
-        }
-        if (!completer.isCompleted) completer.completeError(e, st);
-      }
-      // Selalu resolve normal di sini supaya antrian tetap lanjut memproses
-      // burn berikutnya walau burn ini gagal (error sudah disalurkan lewat
-      // `completer` di atas, terpisah dari resolusi _burnQueue).
-    });
-    return completer.future;
-  }
-
-  // ============================================================================
   // UI Helpers
   // ============================================================================
 
@@ -689,7 +486,7 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
     String path, {
     DateTime? capturedAt,
     bool isGallery = false,
-    Future<({double? lat, double? lng, double? accuracy, int? ageMillis, String? provider, bool isFallback})>? coordinatesFuture,
+    Future<LocationFix>? coordinatesFuture,
   }) async {
     final result = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
@@ -892,7 +689,7 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
               ),
               const Gap(12),
               TextButton.icon(
-                onPressed: () {
+                onPressed: _isSaving ? null : () {
                   showModalBottomSheet(
                     context: context,
                     isScrollControlled: true,
@@ -923,7 +720,7 @@ class _PhotoPreviewScreen extends StatefulWidget {
   final String? barcode;
   final DateTime? capturedAt;
   final bool isGallery;
-  final Future<({double? lat, double? lng, double? accuracy, int? ageMillis, String? provider, bool isFallback})>? coordinatesFuture;
+  final Future<LocationFix>? coordinatesFuture;
   final WatermarkSettings settings;
 
   const _PhotoPreviewScreen({
@@ -944,6 +741,7 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
   bool _rendering = false;
   bool _lateRenderPending = false;
   String? _previewWarning;
+  String? _locationStatus;
 
   @override
   void initState() {
@@ -957,36 +755,35 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
     setState(() {
       _rendering = true;
       _previewWarning = null;
+      _locationStatus = null;
     });
     String? temporaryPath;
     try {
       // Jangan biarkan GPS yang lambat menahan pratinjau tanpa batas.
       // Future asli tetap dipakai oleh proses simpan agar lokasi tidak hilang.
       final coords = await widget.coordinatesFuture?.timeout(
-        const Duration(seconds: 3),
-        onTimeout: () => (
-          lat: null,
-          lng: null,
-          accuracy: null,
-          ageMillis: null,
-          provider: null,
-          isFallback: false,
-        ),
+        const Duration(seconds: 6),
+        onTimeout: () => LocationService.unavailableFix,
       ).catchError((Object error) {
         debugPrint('GPS preview tidak tersedia: $error');
-        return (
-          lat: null,
-          lng: null,
-          accuracy: null,
-          ageMillis: null,
-          provider: null,
-          isFallback: false,
-        );
+        return LocationService.unavailableFix;
       });
       if (!mounted) return;
-      if (!widget.isGallery && (coords?.lat == null || coords?.lng == null)) {
-        setState(() => _previewWarning =
-            'GPS sedang mencari koordinat. Foto tetap bisa disimpan; lokasi akan diperbarui jika ditemukan.');
+      if (!widget.isGallery) {
+        if (coords == null || coords.lat == null || coords.lng == null) {
+          setState(() => _previewWarning =
+              'Pembacaan lokasi baru belum tersedia. Foto bisa disimpan tanpa koordinat.');
+        } else {
+          final source = switch (coords.provider) {
+            'gps' => 'GPS satelit',
+            'network' => 'Lokasi jaringan',
+            _ => 'Lokasi perangkat',
+          };
+          final accuracy = coords.accuracy;
+          setState(() => _locationStatus = accuracy != null && accuracy.isFinite
+              ? '$source · Perkiraan akurasi ±${accuracy.round()} m'
+              : source);
+        }
       }
       final source = File(widget.imagePath);
       if (!await source.exists()) {
@@ -1152,12 +949,12 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
                 child: Text('Menyiapkan preview watermark…',
                     style: TextStyle(color: Colors.white70)),
               ),
-            if (_renderedPath != null)
+            if (_renderedPath != null && (widget.isGallery || _locationStatus != null))
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                 child: Text(widget.isGallery
                 ? 'Pratinjau impor: foto galeri tidak memakai GPS perangkat'
-                : 'Pratinjau: alamat lengkap ditambahkan saat menyimpan',
+                : _locationStatus!,
                     textAlign: TextAlign.center,
                     style: TextStyle(color: Colors.white70)),
               ),

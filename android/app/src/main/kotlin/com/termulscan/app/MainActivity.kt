@@ -90,47 +90,39 @@ class MainActivity : FlutterActivity() {
             )
         }
 
-        val gpsLast = try {
-            locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-        } catch (_: SecurityException) { null }
-        val netLast = try {
-            locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-        } catch (_: SecurityException) { null }
-
-        val cachedCandidates = listOfNotNull(gpsLast, netLast).filter(::isUsable)
-        // Utamakan titik paling baru; akurasi hanya metadata/pembanding
-        // jika umur kedua titik hampir sama. Hindari memilih GPS lama
-        // hanya karena angka akurasinya lebih kecil.
-        val cachedBest = cachedCandidates.minWithOrNull(
-            compareBy<Location> { ageMillis(it) / 2_000L }
-                .thenBy { if (it.hasAccuracy() && it.accuracy > 0f) it.accuracy else Float.MAX_VALUE }
-                .thenBy { ageMillis(it) }
-        )
-
-        // GPS light: tampilkan koordinat terakhir yang masih baru tanpa
-        // menunggu akurasi tertentu. Akurasi tetap dikirim sebagai metadata.
-        if (cachedBest != null && !forceFresh) {
-            result.success(locationMap(cachedBest, ageMillis(cachedBest) > 3_000L))
-            return
+        val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+        if (!forceFresh) {
+            val cachedBest = providers.mapNotNull { provider ->
+                try {
+                    locationManager.getLastKnownLocation(provider)
+                } catch (_: SecurityException) { null }
+            }.filter(::isUsable).minWithOrNull(
+                compareBy<Location> { ageMillis(it) / 2_000L }
+                    .thenBy { if (it.hasAccuracy() && it.accuracy > 0f) it.accuracy else Float.MAX_VALUE }
+                    .thenBy { ageMillis(it) }
+            )
+            if (cachedBest != null) {
+                result.success(locationMap(cachedBest, ageMillis(cachedBest) > 3_000L))
+                return
+            }
         }
 
         val handler = Handler(Looper.getMainLooper())
+        val requestStartedNanos = SystemClock.elapsedRealtimeNanos()
         var resultSent = false
         var bestFresh: Location? = null
-        var refinementRunnable: Runnable? = null
         var timeoutRunnable: Runnable? = null
         var locationListener: LocationListener? = null
 
-        fun finish(location: Location?, isFallback: Boolean) {
+        fun finish(location: Location?) {
             if (resultSent) return
             resultSent = true
-            refinementRunnable?.let(handler::removeCallbacks)
             timeoutRunnable?.let(handler::removeCallbacks)
             try {
                 locationListener?.let { locationManager.removeUpdates(it) }
             } catch (_: Exception) {}
             if (location != null) {
-                result.success(locationMap(location, isFallback))
+                result.success(locationMap(location, false))
             } else {
                 result.success(mapOf(
                     "lat" to null, "lng" to null, "accuracy" to null,
@@ -139,32 +131,39 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        fun isBetter(candidate: Location, current: Location): Boolean {
-            val candidateAge = ageMillis(candidate)
-            val currentAge = ageMillis(current)
-            if (kotlin.math.abs(candidateAge - currentAge) > 1_000L) {
-                return candidateAge < currentAge
+        fun accuracyMeters(location: Location): Float {
+            return if (location.hasAccuracy() && location.accuracy.isFinite() && location.accuracy > 0f) {
+                location.accuracy
+            } else {
+                Float.POSITIVE_INFINITY
             }
-            val candidateAccuracy = if (candidate.hasAccuracy() && candidate.accuracy > 0f)
-                candidate.accuracy else Float.MAX_VALUE
-            val currentAccuracy = if (current.hasAccuracy() && current.accuracy > 0f)
-                current.accuracy else Float.MAX_VALUE
-            return candidateAccuracy < currentAccuracy
         }
 
         locationListener = object : LocationListener {
             override fun onLocationChanged(location: Location) {
                 if (resultSent || !location.latitude.isFinite() || !location.longitude.isFinite()) return
                 if (ageMillis(location) > 5_000L) return
+                // Provider dapat mengirim fix lama setelah listener didaftarkan.
+                if (forceFresh && location.elapsedRealtimeNanos < requestStartedNanos) return
 
+                if (!forceFresh || !hasFineLocation) {
+                    finish(location)
+                    return
+                }
+                val accuracy = accuracyMeters(location)
                 val current = bestFresh
-                if (current == null || isBetter(location, current)) {
+                if (current == null || accuracy < accuracyMeters(current) ||
+                    (accuracy == accuracyMeters(current) &&
+                        location.elapsedRealtimeNanos > current.elapsedRealtimeNanos)
+                ) {
                     bestFresh = location
                 }
 
-                // Fix pertama langsung digunakan. Jangan menahan hasil hanya
-                // karena akurasi masih di atas 25/60 meter.
-                finish(bestFresh, false)
+                // Akurasi 10 m hanya mempercepat hasil. Saat waktu habis,
+                // fix terbaik tetap dipakai meski akurasinya lebih rendah.
+                if (location.provider == LocationManager.GPS_PROVIDER && accuracy <= 10f) {
+                    finish(bestFresh)
+                }
             }
 
             override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
@@ -173,7 +172,6 @@ class MainActivity : FlutterActivity() {
         }
 
         var requested = false
-        val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
         for (provider in providers) {
             try {
                 if (locationManager.isProviderEnabled(provider)) {
@@ -190,20 +188,11 @@ class MainActivity : FlutterActivity() {
         }
 
         if (!requested) {
-            if (cachedBest != null) finish(cachedBest, true)
-            else result.error("NO_PROVIDER", "No location provider enabled", null)
+            result.error("NO_PROVIDER", "No location provider enabled", null)
             return
         }
 
-        timeoutRunnable = Runnable {
-            val fresh = bestFresh
-            if (fresh != null) {
-                finish(fresh, false)
-            } else if (cachedBest != null) {
-                finish(cachedBest, true)
-            } else {
-                finish(null, false)
-            }
-        }.also { handler.postDelayed(it, 7_000L) }
+        timeoutRunnable = Runnable { finish(bestFresh) }
+            .also { handler.postDelayed(it, if (forceFresh) 4_000L else 7_000L) }
     }
 }

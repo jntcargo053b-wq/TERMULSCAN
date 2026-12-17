@@ -216,7 +216,7 @@ class _BarcodeScanScreenState extends State<BarcodeScanScreen> with WidgetsBindi
     try {
       // Simpan barcode secepat mungkin. Reverse-geocoding tidak boleh
       // menahan operator di layar scanner karena request jaringan bisa lambat.
-      ({double? lat, double? lng, double? accuracy, int? ageMillis, String? provider, bool isFallback})? coordinates;
+      LocationFix? coordinates;
       try {
         coordinates = await _locationService.getCoordinatesOnly();
       } catch (e) {
