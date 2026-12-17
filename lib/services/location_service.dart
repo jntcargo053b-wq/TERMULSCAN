@@ -39,6 +39,7 @@ class LocationService {
   final _addressCache = <(double, double, bool), String>{};
   final _addressCacheOrder = <(double, double, bool)>[];
   final _inFlightGeocodes = <(double, double, bool), Future<String?>>{};
+  int _nextCameraSession = 0;
 
   static bool hasValidCoordinates(double? latitude, double? longitude) =>
       latitude != null &&
@@ -48,11 +49,46 @@ class LocationService {
       latitude.abs() <= 90 &&
       longitude.abs() <= 180;
 
-  Future<LocationFix> getCoordinatesOnly({bool forceFresh = false}) async {
+  Future<LocationFix> getCoordinatesOnly() => _readFix('getLocation');
+
+  Future<int?> startCameraLocation() async {
+    final session = ++_nextCameraSession;
+    try {
+      final started = await _channel.invokeMethod<bool>(
+        'startCameraLocation',
+        {'sessionId': session},
+      );
+      return started == true ? session : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> stopCameraLocation(int session) async {
+    try {
+      await _channel.invokeMethod<void>(
+        'stopCameraLocation',
+        {'sessionId': session},
+      );
+    } catch (_) {
+      // Activity shutdown also stops the native listener.
+    }
+  }
+
+  Future<LocationFix> getCameraLocationStatus(int session) =>
+      _readFix('getCameraLocationStatus', session: session);
+
+  Future<LocationFix> captureCameraLocation(int session) async {
+    final fix = await _readFix('captureCameraLocation', session: session)
+        .timeout(const Duration(seconds: 3), onTimeout: () => unavailableFix);
+    return fix.isFallback ? unavailableFix : fix;
+  }
+
+  Future<LocationFix> _readFix(String method, {int? session}) async {
     try {
       final result = await _channel.invokeMethod<Map>(
-        'getLocation',
-        {'forceFresh': forceFresh},
+        method,
+        session == null ? null : {'sessionId': session},
       );
       if (result == null) return unavailableFix;
       final lat = (result['lat'] as num?)?.toDouble();
@@ -72,14 +108,6 @@ class LocationService {
     } catch (_) {
       return unavailableFix;
     }
-  }
-
-  Future<LocationFix> getCaptureCoordinates() async {
-    final fresh = await getCoordinatesOnly(forceFresh: true).timeout(
-      const Duration(seconds: 5),
-      onTimeout: () => unavailableFix,
-    );
-    return fresh.isFallback ? unavailableFix : fresh;
   }
 
   Future<({double? lat, double? lng, String? address})> getLocation({

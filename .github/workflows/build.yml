@@ -10,7 +10,7 @@ on:
       version_code:
         description: Android versionCode untuk APK uji
         type: string
-        default: '8'
+        default: '9'
         required: true
 
 permissions:
@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      VERSION_CODE: ${{ inputs.version_code || '8' }}
+      VERSION_CODE: ${{ inputs.version_code || '9' }}
 
     steps:
       - name: Checkout

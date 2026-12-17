@@ -11,35 +11,60 @@ void main() {
   const channel = MethodChannel('com.termulscan.app/location');
   final location = LocationService();
 
-  test('each photo requests a fresh fix, even if the coordinates repeat',
+  test('camera status, shutter fix, and cleanup use one active session',
       () async {
     final messenger = binding.defaultBinaryMessenger;
-    var requests = 0;
+    final calls = <String>[];
+    int? session;
     messenger.setMockMethodCallHandler(channel, (call) async {
-      expect(call.method, 'getLocation');
-      expect(call.arguments['forceFresh'], isTrue);
-      requests++;
-      return {'lat': -6.21, 'lng': 106.81, 'isFallback': requests == 3};
+      calls.add(call.method);
+      if (call.method == 'startCameraLocation') {
+        session = call.arguments['sessionId'] as int;
+        return true;
+      }
+      expect(call.arguments['sessionId'], session);
+      switch (call.method) {
+        case 'getCameraLocationStatus':
+          return {'lat': -6.21, 'lng': 106.81, 'accuracy': 22};
+        case 'captureCameraLocation':
+          return {'lat': -6.22, 'lng': 106.82, 'accuracy': 8, 'ageMillis': 500};
+        case 'stopCameraLocation':
+          return null;
+        default:
+          fail('Unexpected location request: ${call.method}');
+      }
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
-    final first = await location.getCaptureCoordinates();
-    final second = await location.getCaptureCoordinates();
-    final third = await location.getCaptureCoordinates();
-
-    expect((first.lat, first.lng), (-6.21, 106.81));
-    expect((second.lat, second.lng), (-6.21, 106.81));
-    expect(third, LocationService.unavailableFix);
-    expect(requests, 3);
+    final active = (await location.startCameraLocation())!;
+    expect((await location.getCameraLocationStatus(active)).lat, -6.21);
+    final shutter = await location.captureCameraLocation(active);
+    expect((shutter.lat, shutter.lng, shutter.accuracy, shutter.ageMillis),
+        (-6.22, 106.82, 8.0, 500));
+    await location.stopCameraLocation(active);
+    expect(calls, [
+      'startCameraLocation',
+      'getCameraLocationStatus',
+      'captureCameraLocation',
+      'stopCameraLocation',
+    ]);
   });
 
-  test('a failed fresh request leaves the photo without coordinates', () async {
+  test('a failed shutter lookup leaves the photo without coordinates',
+      () async {
     final messenger = binding.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(channel, (_) async => null);
+    var fallback = false;
+    messenger.setMockMethodCallHandler(channel, (_) async {
+      if (fallback) return {'lat': -6.22, 'lng': 106.82, 'isFallback': true};
+      return null;
+    });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
-    expect(
-        await location.getCaptureCoordinates(), LocationService.unavailableFix);
+    expect(await location.captureCameraLocation(1),
+        LocationService.unavailableFix);
+    fallback = true;
+    expect(await location.captureCameraLocation(1),
+        LocationService.unavailableFix);
   });
 
   test('reverse geocode only uses a number from a nearby address match',

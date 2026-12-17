@@ -16,6 +16,7 @@ import '../services/storage_service.dart';
 import '../services/watermark_service.dart';
 import '../services/receipt_ocr_service.dart';
 import '../theme/app_theme.dart';
+import 'photo_camera_screen.dart';
 import 'watermark_settings.dart';
 import 'watermark_settings_sheet.dart';
 
@@ -33,7 +34,6 @@ class PhotoScanScreen extends StatefulWidget {
 class _PhotoScanScreenState extends State<PhotoScanScreen> {
   final _picker = ImagePicker();
   final _storage = StorageService();
-  final _loc = LocationService();
   final _wmSettings = WatermarkSettings();
   late final Future<void> _settingsReady;
 
@@ -177,34 +177,23 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
       }
 
       captureStage = 'membuka kamera';
-      // Pemanasan berjalan paralel dengan kamera; hasilnya tidak dipakai untuk foto.
       if (!mounted) return;
-      if (locationGranted) unawaited(_loc.getCoordinatesOnly());
-      final xfile = await _picker.pickImage(
-        source: ImageSource.camera,
-        // POD evidence must keep AWB/label text legible after watermarking.
-        // 2048 px + quality 85 balances detail and local storage usage.
-        maxWidth: 2048,
-        imageQuality: 85,
-        preferredCameraDevice: CameraDevice.rear,
+      final photo = await Navigator.of(context).push<CameraShot>(
+        MaterialPageRoute(
+          fullscreenDialog: true,
+          builder: (_) => PhotoCameraScreen(locationGranted: locationGranted),
+        ),
       );
-      if (xfile == null) return;
-      cameraTempPath = xfile.path;
+      if (photo == null) return;
+      cameraTempPath = photo.path;
       if (!mounted) return;
-
-      // Catat waktu sedekat mungkin dengan saat kamera mengembalikan foto.
-      // GPS dimulai paralel dengan pratinjau agar tidak menambah waktu tunggu
-      // setelah pengguna menekan tombol konfirmasi.
-      final capturedAt = DateTime.now();
-      final coordsFuture = locationGranted
-          ? _loc.getCaptureCoordinates()
-          : Future.value(LocationService.unavailableFix);
+      final coordsFuture = Future.value(photo.location);
 
       HapticFeedback.mediumImpact();
       captureStage = 'menampilkan pratinjau foto';
       final confirmed = await _showPreviewAndConfirm(
-        xfile.path,
-        capturedAt: capturedAt,
+        photo.path,
+        capturedAt: photo.timestamp,
         coordinatesFuture: coordsFuture,
       );
       if (!mounted) return;
@@ -212,10 +201,10 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
 
       captureStage = 'menyalin foto, menyimpan riwayat, GPS, dan watermark';
       final entry = await _savePhotoWithCaptureLocation(
-        xfile.path,
+        photo.path,
         isGallery: false,
-        capturedAt: capturedAt,
-        captureCoordsFuture: coordsFuture,
+        capturedAt: photo.timestamp,
+        captureCoords: photo.location,
         onStageChanged: (stage) => captureStage = stage,
       );
       _finishSavingPhoto(entry);
@@ -380,7 +369,7 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
     String sourcePath, {
     required bool isGallery,
     DateTime? capturedAt,
-    Future<LocationFix>? captureCoordsFuture,
+    LocationFix? captureCoords,
     void Function(String stage)? onStageChanged,
   }) async {
     // Untuk kamera, waktu shutter sudah diberikan dari _takePhoto.
@@ -394,21 +383,6 @@ class _PhotoScanScreenState extends State<PhotoScanScreen> {
       // an entry is persisted, clean up both copies so no orphan files remain.
       onStageChanged?.call('membuat salinan foto asli untuk pemulihan');
       await _storage.savePhotoRawCopy(sourcePath, savedPath);
-
-      onStageChanged?.call('mengambil koordinat GPS');
-      // GPS adalah metadata opsional: kegagalan provider tidak boleh
-      // menggagalkan foto yang sudah disalin ke penyimpanan aplikasi.
-      final captureCoords = isGallery
-          ? null
-          : await (captureCoordsFuture ?? _loc.getCaptureCoordinates())
-              .timeout(
-                const Duration(seconds: 12),
-                onTimeout: () => LocationService.unavailableFix,
-              )
-              .catchError((Object error) {
-                debugPrint('GPS simpan foto gagal: $error');
-                return LocationService.unavailableFix;
-              });
 
       // Persist the history entry and recovery task BEFORE burning the
       // watermark. If Android kills the process during image processing, the

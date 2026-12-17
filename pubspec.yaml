@@ -22,6 +22,9 @@ dependencies:
   flutter_animate: ^4.5.0
   gap: ^3.0.1
   image_picker: ^1.1.2
+  camera: ^0.11.4
+  # Keep CameraX on a release compatible with the app's Kotlin 2.2 toolchain.
+  camera_android_camerax: 0.6.24
   gal: ^2.3.2
   google_mlkit_text_recognition: ^0.16.0
 

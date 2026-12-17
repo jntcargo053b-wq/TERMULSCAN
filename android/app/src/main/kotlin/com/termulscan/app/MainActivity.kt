@@ -18,22 +18,65 @@ import io.flutter.plugin.common.MethodChannel.Result
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "com.termulscan.app/location"
     private lateinit var locationManager: LocationManager
+    private lateinit var cameraLocation: CameraLocationTracker
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         locationManager = getSystemService(LOCATION_SERVICE) as LocationManager
+        cameraLocation = CameraLocationTracker(locationManager)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
-                if (call.method == "getLocation") {
-                    getCurrentLocation(result, call.argument<Boolean>("forceFresh") == true)
-                } else if (call.method == "getStorageInfo") {
-                    getStorageInfo(result)
-                } else {
-                    result.notImplemented()
+                val sessionId = call.argument<Int>("sessionId")
+                when (call.method) {
+                    "getLocation" -> getCurrentLocation(result)
+                    "getStorageInfo" -> getStorageInfo(result)
+                    "startCameraLocation" -> {
+                        val fine = hasFineLocation()
+                        val permitted = fine || hasCoarseLocation()
+                        result.success(
+                            sessionId != null && permitted && cameraLocation.start(sessionId, fine),
+                        )
+                    }
+                    "getCameraLocationStatus" ->
+                        result.success(sessionId?.let(cameraLocation::current)?.toResult())
+                    "captureCameraLocation" -> {
+                        if (sessionId == null) result.success(null)
+                        else cameraLocation.capture(sessionId) { result.success(it?.toResult()) }
+                    }
+                    "stopCameraLocation" -> {
+                        if (sessionId != null) cameraLocation.stop(sessionId)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
                 }
             }
     }
+
+    override fun onStop() {
+        if (::cameraLocation.isInitialized) cameraLocation.stop()
+        super.onStop()
+    }
+
+    private fun CameraLocationFix.toResult() = locationMap(location, ageMillis, false)
+
+    private fun hasFineLocation() = checkSelfPermission(
+        Manifest.permission.ACCESS_FINE_LOCATION,
+    ) == PackageManager.PERMISSION_GRANTED
+
+    private fun hasCoarseLocation() = checkSelfPermission(
+        Manifest.permission.ACCESS_COARSE_LOCATION,
+    ) == PackageManager.PERMISSION_GRANTED
+
+    private fun locationMap(loc: Location, ageMillis: Long, isFallback: Boolean): Map<String, Any?> =
+        mapOf(
+            "lat" to loc.latitude,
+            "lng" to loc.longitude,
+            "accuracy" to if (loc.hasAccuracy() && loc.accuracy > 0f) loc.accuracy else null,
+            "ageMillis" to ageMillis,
+            "provider" to loc.provider,
+            "isFallback" to isFallback,
+        )
 
     private fun getStorageInfo(result: Result) {
         val dir = getExternalFilesDir(null)
@@ -54,15 +97,9 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun getCurrentLocation(result: Result, forceFresh: Boolean = false) {
-        val hasFineLocation = checkSelfPermission(
-            Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-        val hasCoarseLocation = checkSelfPermission(
-            Manifest.permission.ACCESS_COARSE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-
-        if (!hasFineLocation && !hasCoarseLocation) {
+    private fun getCurrentLocation(result: Result) {
+        val hasFineLocation = hasFineLocation()
+        if (!hasFineLocation && !hasCoarseLocation()) {
             result.error("PERMISSION_DENIED", "Location permission not granted", null)
             return
         }
@@ -73,97 +110,54 @@ class MainActivity : FlutterActivity() {
                 .coerceAtLeast(0L)
         }
 
-        fun isUsable(loc: Location?): Boolean {
-            return loc != null &&
-                ageMillis(loc) <= 30_000L &&
-                loc.latitude.isFinite() && loc.longitude.isFinite()
+        val providers = if (hasFineLocation) {
+            listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+        } else {
+            listOf(LocationManager.NETWORK_PROVIDER)
         }
-
-        fun locationMap(loc: Location, isFallback: Boolean): Map<String, Any?> {
-            return mapOf(
-                "lat" to loc.latitude,
-                "lng" to loc.longitude,
-                "accuracy" to if (loc.hasAccuracy() && loc.accuracy > 0f) loc.accuracy else null,
-                "ageMillis" to ageMillis(loc),
-                "provider" to loc.provider,
-                "isFallback" to isFallback
-            )
-        }
-
-        val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
-        if (!forceFresh) {
-            val cachedBest = providers.mapNotNull { provider ->
-                try {
-                    locationManager.getLastKnownLocation(provider)
-                } catch (_: SecurityException) { null }
-            }.filter(::isUsable).minWithOrNull(
-                compareBy<Location> { ageMillis(it) / 2_000L }
-                    .thenBy { if (it.hasAccuracy() && it.accuracy > 0f) it.accuracy else Float.MAX_VALUE }
-                    .thenBy { ageMillis(it) }
-            )
-            if (cachedBest != null) {
-                result.success(locationMap(cachedBest, ageMillis(cachedBest) > 3_000L))
-                return
+        val cached = providers.mapNotNull { provider ->
+            try {
+                locationManager.getLastKnownLocation(provider)
+            } catch (_: SecurityException) {
+                null
+            } catch (_: IllegalArgumentException) {
+                null
             }
+        }.filter {
+            ageMillis(it) <= 30_000L && it.latitude.isFinite() && it.longitude.isFinite()
+        }.minWithOrNull(
+            compareBy<Location> { ageMillis(it) / 2_000L }
+                .thenBy { if (it.hasAccuracy() && it.accuracy > 0f) it.accuracy else Float.MAX_VALUE }
+                .thenBy { ageMillis(it) }
+        )
+        if (cached != null) {
+            val age = ageMillis(cached)
+            result.success(locationMap(cached, age, age > 3_000L))
+            return
         }
 
         val handler = Handler(Looper.getMainLooper())
-        val requestStartedNanos = SystemClock.elapsedRealtimeNanos()
         var resultSent = false
-        var bestFresh: Location? = null
-        var timeoutRunnable: Runnable? = null
-        var locationListener: LocationListener? = null
+        lateinit var listener: LocationListener
+        lateinit var timeout: Runnable
 
         fun finish(location: Location?) {
             if (resultSent) return
             resultSent = true
-            timeoutRunnable?.let(handler::removeCallbacks)
+            handler.removeCallbacks(timeout)
             try {
-                locationListener?.let { locationManager.removeUpdates(it) }
-            } catch (_: Exception) {}
-            if (location != null) {
-                result.success(locationMap(location, false))
-            } else {
-                result.success(mapOf(
-                    "lat" to null, "lng" to null, "accuracy" to null,
-                    "ageMillis" to null, "provider" to null, "isFallback" to false
-                ))
+                locationManager.removeUpdates(listener)
+            } catch (_: SecurityException) {
+                // Permission can be withdrawn while waiting.
             }
+            result.success(location?.let { locationMap(it, ageMillis(it), false) })
         }
 
-        fun accuracyMeters(location: Location): Float {
-            return if (location.hasAccuracy() && location.accuracy.isFinite() && location.accuracy > 0f) {
-                location.accuracy
-            } else {
-                Float.POSITIVE_INFINITY
-            }
-        }
-
-        locationListener = object : LocationListener {
+        timeout = Runnable { finish(null) }
+        listener = object : LocationListener {
             override fun onLocationChanged(location: Location) {
-                if (resultSent || !location.latitude.isFinite() || !location.longitude.isFinite()) return
-                if (ageMillis(location) > 5_000L) return
-                // Provider dapat mengirim fix lama setelah listener didaftarkan.
-                if (forceFresh && location.elapsedRealtimeNanos < requestStartedNanos) return
-
-                if (!forceFresh || !hasFineLocation) {
-                    finish(location)
-                    return
-                }
-                val accuracy = accuracyMeters(location)
-                val current = bestFresh
-                if (current == null || accuracy < accuracyMeters(current) ||
-                    (accuracy == accuracyMeters(current) &&
-                        location.elapsedRealtimeNanos > current.elapsedRealtimeNanos)
-                ) {
-                    bestFresh = location
-                }
-
-                // Akurasi 10 m hanya mempercepat hasil. Saat waktu habis,
-                // fix terbaik tetap dipakai meski akurasinya lebih rendah.
-                if (location.provider == LocationManager.GPS_PROVIDER && accuracy <= 10f) {
-                    finish(bestFresh)
-                }
+                if (!location.latitude.isFinite() || !location.longitude.isFinite()) return
+                if (ageMillis(location) <= 5_000L) finish(location)
             }
 
             override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
@@ -174,25 +168,18 @@ class MainActivity : FlutterActivity() {
         var requested = false
         for (provider in providers) {
             try {
-                if (locationManager.isProviderEnabled(provider)) {
-                    // Continuous updates diperlukan agar fix awal yang kasar
-                    // dapat diperbaiki oleh sampel berikutnya.
-                    locationManager.requestLocationUpdates(
-                        provider, 750L, 0f, locationListener!!, Looper.getMainLooper()
-                    )
-                    requested = true
-                }
-            } catch (_: Exception) {
-                // Provider unavailable or permission changed; try the other one.
+                if (!locationManager.isProviderEnabled(provider)) continue
+                locationManager.requestLocationUpdates(
+                    provider, 750L, 0f, listener, Looper.getMainLooper(),
+                )
+                requested = true
+            } catch (_: SecurityException) {
+                // Permission changed.
+            } catch (_: IllegalArgumentException) {
+                // Provider unavailable.
             }
         }
-
-        if (!requested) {
-            result.error("NO_PROVIDER", "No location provider enabled", null)
-            return
-        }
-
-        timeoutRunnable = Runnable { finish(bestFresh) }
-            .also { handler.postDelayed(it, if (forceFresh) 4_000L else 7_000L) }
+        if (requested) handler.postDelayed(timeout, 7_000L)
+        else result.error("NO_PROVIDER", "No location provider enabled", null)
     }
 }
