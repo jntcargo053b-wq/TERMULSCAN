@@ -58,7 +58,7 @@ class MainActivity : FlutterActivity() {
         super.onStop()
     }
 
-    private fun CameraLocationFix.toResult() = locationMap(location, ageMillis, false)
+    private fun CameraLocationFix.toResult() = locationMap(location, ageMillis, isFallback)
 
     private fun hasFineLocation() = checkSelfPermission(
         Manifest.permission.ACCESS_FINE_LOCATION,

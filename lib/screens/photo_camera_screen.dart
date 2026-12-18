@@ -24,6 +24,7 @@ class _PhotoCameraScreenState extends State<PhotoCameraScreen>
   Future<void> _cameraQueue = Future.value();
   Timer? _locationTimer;
   int? _locationSession;
+  int? _locationRefreshSession;
   int _activation = 0;
   bool _active = false;
   bool _takingPhoto = false;
@@ -128,11 +129,22 @@ class _PhotoCameraScreenState extends State<PhotoCameraScreen>
       return;
     }
     _locationSession = session;
-    _locationTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
+    unawaited(_refreshCameraLocation(session));
+    _locationTimer = Timer.periodic(const Duration(milliseconds: 350), (_) {
+      unawaited(_refreshCameraLocation(session));
+    });
+  }
+
+  Future<void> _refreshCameraLocation(int session) async {
+    if (_locationRefreshSession == session || _takingPhoto) return;
+    _locationRefreshSession = session;
+    try {
       final fix = await _location.getCameraLocationStatus(session);
       if (!mounted || _locationSession != session || _takingPhoto) return;
       if (_currentLocation != fix) setState(() => _currentLocation = fix);
-    });
+    } finally {
+      if (_locationRefreshSession == session) _locationRefreshSession = null;
+    }
   }
 
   Future<void> _takePhoto() async {
@@ -188,11 +200,19 @@ class _PhotoCameraScreenState extends State<PhotoCameraScreen>
     if (_takingPhoto) return 'Menyiapkan foto…';
     if (!widget.locationGranted) return 'Foto tanpa lokasi';
     if (_locationUnavailable) return 'Lokasi tidak tersedia';
-    if (_currentLocation.lat == null) return 'Mencari lokasi…';
-    final source =
-        _currentLocation.provider == 'gps' ? 'GPS satelit' : 'Lokasi jaringan';
+    final lat = _currentLocation.lat;
+    final lng = _currentLocation.lng;
+    if (lat == null || lng == null) return 'Mencari lokasi…';
+    final source = _currentLocation.isFallback
+        ? 'Lokasi terakhir'
+        : switch (_currentLocation.provider) {
+            'gps' => 'GPS satelit',
+            'network' => 'Lokasi jaringan',
+            _ => 'Lokasi perangkat',
+          };
     final accuracy = _currentLocation.accuracy;
-    return accuracy == null ? source : '$source · ±${accuracy.round()} m';
+    final label = accuracy == null ? source : '$source · ±${accuracy.round()} m';
+    return '$label\n${lat.toStringAsFixed(6)}, ${lng.toStringAsFixed(6)}';
   }
 
   @override
@@ -231,7 +251,11 @@ class _PhotoCameraScreenState extends State<PhotoCameraScreen>
                             ),
                 ),
               ),
-              Text(_statusText, style: const TextStyle(color: Colors.white70)),
+              Text(
+                _statusText,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white70),
+              ),
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 16),
                 child: IconButton.filled(

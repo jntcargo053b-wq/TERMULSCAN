@@ -748,11 +748,13 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
           setState(() => _previewWarning =
               'Pembacaan lokasi baru belum tersedia. Foto bisa disimpan tanpa koordinat.');
         } else {
-          final source = switch (coords.provider) {
-            'gps' => 'GPS satelit',
-            'network' => 'Lokasi jaringan',
-            _ => 'Lokasi perangkat',
-          };
+          final source = coords.isFallback
+              ? 'Lokasi terakhir'
+              : switch (coords.provider) {
+                  'gps' => 'GPS satelit',
+                  'network' => 'Lokasi jaringan',
+                  _ => 'Lokasi perangkat',
+                };
           final accuracy = coords.accuracy;
           setState(() => _locationStatus = accuracy != null && accuracy.isFinite
               ? '$source · Perkiraan akurasi ±${accuracy.round()} m'
@@ -775,7 +777,7 @@ class _PhotoPreviewScreenState extends State<_PhotoPreviewScreen> {
           previewAddress = await LocationService().reverseGeocode(
             coords!.lat!,
             coords.lng!,
-            accuracy: coords.accuracy,
+            accuracy: coords.isFallback ? null : coords.accuracy,
           ).timeout(const Duration(milliseconds: 1500));
         } catch (error) {
           debugPrint('Alamat preview belum tersedia: $error');

@@ -148,7 +148,13 @@ class PhotoTaskRecoveryService {
 
       final address = hasCoordinates
           ? await _location
-              .reverseGeocode(lat, lng, accuracy: entry.locationAccuracyMeters)
+              .reverseGeocode(
+                lat,
+                lng,
+                accuracy: entry.locationIsFallback
+                    ? null
+                    : entry.locationAccuracyMeters,
+              )
               .timeout(const Duration(seconds: 3), onTimeout: () => null)
           : null;
       if (watermarkCompleted && (address == null || address.isEmpty)) {

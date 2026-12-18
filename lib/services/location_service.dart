@@ -76,13 +76,14 @@ class LocationService {
   }
 
   Future<LocationFix> getCameraLocationStatus(int session) =>
-      _readFix('getCameraLocationStatus', session: session);
+      _readFix('getCameraLocationStatus', session: session)
+          .timeout(const Duration(seconds: 1), onTimeout: () => unavailableFix);
 
-  Future<LocationFix> captureCameraLocation(int session) async {
-    final fix = await _readFix('captureCameraLocation', session: session)
-        .timeout(const Duration(seconds: 3), onTimeout: () => unavailableFix);
-    return fix.isFallback ? unavailableFix : fix;
-  }
+  Future<LocationFix> captureCameraLocation(int session) =>
+      _readFix('captureCameraLocation', session: session).timeout(
+        const Duration(milliseconds: 1700),
+        onTimeout: () => unavailableFix,
+      );
 
   Future<LocationFix> _readFix(String method, {int? session}) async {
     try {

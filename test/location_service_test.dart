@@ -50,12 +50,20 @@ void main() {
     ]);
   });
 
-  test('a failed shutter lookup leaves the photo without coordinates',
+  test('shutter keeps the last eligible location when native returns it',
       () async {
     final messenger = binding.defaultBinaryMessenger;
     var fallback = false;
     messenger.setMockMethodCallHandler(channel, (_) async {
-      if (fallback) return {'lat': -6.22, 'lng': 106.82, 'isFallback': true};
+      if (fallback) {
+        return {
+          'lat': -6.22,
+          'lng': 106.82,
+          'accuracy': 25,
+          'ageMillis': 12000,
+          'isFallback': true,
+        };
+      }
       return null;
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
@@ -63,8 +71,9 @@ void main() {
     expect(await location.captureCameraLocation(1),
         LocationService.unavailableFix);
     fallback = true;
-    expect(await location.captureCameraLocation(1),
-        LocationService.unavailableFix);
+    final fix = await location.captureCameraLocation(1);
+    expect((fix.lat, fix.lng, fix.accuracy, fix.ageMillis, fix.isFallback),
+        (-6.22, 106.82, 25.0, 12000, true));
   });
 
   test('reverse geocode only uses a number from a nearby address match',

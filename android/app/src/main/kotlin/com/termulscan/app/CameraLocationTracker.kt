@@ -3,13 +3,18 @@ package com.termulscan.app
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import kotlin.math.abs
 
-internal data class CameraLocationFix(val location: Location, val ageMillis: Long)
+internal data class CameraLocationFix(
+    val location: Location,
+    val ageMillis: Long,
+    val isFallback: Boolean,
+)
 
 internal class CameraLocationTracker(private val manager: LocationManager) {
     private val handler = Handler(Looper.getMainLooper())
@@ -18,7 +23,6 @@ internal class CameraLocationTracker(private val manager: LocationManager) {
     private class Session(
         val id: Int,
         val startedNanos: Long,
-        val hasFineLocation: Boolean,
     ) {
         val samples = ArrayDeque<Location>()
         lateinit var listener: LocationListener
@@ -33,25 +37,13 @@ internal class CameraLocationTracker(private val manager: LocationManager) {
 
     fun start(id: Int, hasFineLocation: Boolean): Boolean {
         stop()
-        val session = Session(id, SystemClock.elapsedRealtimeNanos(), hasFineLocation)
+        val session = Session(id, SystemClock.elapsedRealtimeNanos())
         session.listener = object : LocationListener {
             override fun onLocationChanged(location: Location) {
                 if (active !== session) return
-                val now = SystemClock.elapsedRealtimeNanos()
-                val measured = location.elapsedRealtimeNanos
-                if (measured < session.startedNanos || measured > now || !validCoordinates(location)) {
-                    return
-                }
-                // A short history can choose a fix both close to the shutter and precise.
-                if (session.samples.size >= 24) session.samples.removeFirst()
-                session.samples.addLast(Location(location))
+                if (!remember(session, location, SystemClock.elapsedRealtimeNanos())) return
                 session.pending?.let { pending ->
-                    val candidate = select(session, pending.shutterNanos)
-                    if (candidate != null &&
-                        (!session.hasFineLocation || accuracy(candidate.location) <= GOOD_ACCURACY_METERS)
-                    ) {
-                        complete(session, candidate)
-                    }
+                    select(session, pending.shutterNanos)?.let { complete(session, it) }
                 }
             }
 
@@ -60,15 +52,20 @@ internal class CameraLocationTracker(private val manager: LocationManager) {
             override fun onProviderDisabled(provider: String) {}
         }
         active = session
-        val providers = if (hasFineLocation) {
-            listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
-        } else {
-            listOf(LocationManager.NETWORK_PROVIDER)
+        val providers = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(LocationManager.FUSED_PROVIDER)
+            }
+            if (hasFineLocation) add(LocationManager.GPS_PROVIDER)
+            add(LocationManager.NETWORK_PROVIDER)
         }
         var listening = false
         for (provider in providers) {
             try {
                 if (!manager.isProviderEnabled(provider)) continue
+                manager.getLastKnownLocation(provider)?.let {
+                    remember(session, it, SystemClock.elapsedRealtimeNanos())
+                }
                 manager.requestLocationUpdates(
                     provider, 750L, 0f, session.listener, Looper.getMainLooper(),
                 )
@@ -79,8 +76,9 @@ internal class CameraLocationTracker(private val manager: LocationManager) {
                 // Some devices do not provide both sources.
             }
         }
-        if (!listening) stop(id)
-        return listening
+        val available = listening || session.samples.isNotEmpty()
+        if (!available) stop(id)
+        return available
     }
 
     fun current(id: Int): CameraLocationFix? {
@@ -97,9 +95,7 @@ internal class CameraLocationTracker(private val manager: LocationManager) {
         val shutter = SystemClock.elapsedRealtimeNanos()
         val existing = select(session, shutter)
         complete(session, null)
-        if (existing != null &&
-            (!session.hasFineLocation || accuracy(existing.location) <= GOOD_ACCURACY_METERS)
-        ) {
+        if (existing != null) {
             reply(existing)
             return
         }
@@ -128,11 +124,28 @@ internal class CameraLocationTracker(private val manager: LocationManager) {
         pending.reply(fix)
     }
 
+    private fun remember(session: Session, location: Location, now: Long): Boolean {
+        val measured = location.elapsedRealtimeNanos
+        if (measured <= 0 || measured > now || now - measured > LAST_LOCATION_NANOS ||
+            !validCoordinates(location)
+        ) {
+            return false
+        }
+        if (session.samples.size >= 24) session.samples.removeFirst()
+        session.samples.addLast(Location(location))
+        return true
+    }
+
     private fun select(session: Session, shutterNanos: Long): CameraLocationFix? {
-        val candidates = session.samples.filter {
-            it.elapsedRealtimeNanos >= shutterNanos - BEFORE_SHUTTER_NANOS &&
+        val recent = session.samples.filter {
+            it.elapsedRealtimeNanos >= shutterNanos - LAST_LOCATION_NANOS &&
                 it.elapsedRealtimeNanos <= shutterNanos + AFTER_SHUTTER_MS * NANOS_PER_MS
         }
+        val live = recent.filter {
+            it.elapsedRealtimeNanos >= session.startedNanos &&
+                abs(it.elapsedRealtimeNanos - shutterNanos) <= LIVE_LOCATION_NANOS
+        }
+        val candidates = live.ifEmpty { recent }
         val closest = candidates.minOfOrNull { abs(it.elapsedRealtimeNanos - shutterNanos) }
             ?: return null
         val best = candidates
@@ -145,6 +158,7 @@ internal class CameraLocationTracker(private val manager: LocationManager) {
         return CameraLocationFix(
             best,
             abs(shutterNanos - best.elapsedRealtimeNanos) / NANOS_PER_MS,
+            isFallback = live.isEmpty(),
         )
     }
 
@@ -161,9 +175,9 @@ internal class CameraLocationTracker(private val manager: LocationManager) {
 
     private companion object {
         const val NANOS_PER_MS = 1_000_000L
-        const val BEFORE_SHUTTER_NANOS = 3_000L * NANOS_PER_MS
-        const val AFTER_SHUTTER_MS = 2_000L
+        const val LAST_LOCATION_NANOS = 15_000L * NANOS_PER_MS
+        const val LIVE_LOCATION_NANOS = 3_000L * NANOS_PER_MS
+        const val AFTER_SHUTTER_MS = 1_000L
         const val SIMILAR_TIME_NANOS = 750L * NANOS_PER_MS
-        const val GOOD_ACCURACY_METERS = 15f
     }
 }
